@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "nexus-common"
 version = "0.1.0"
 description = "Shared schemas, config, and utilities for the Nexus trading platform"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 dependencies = [
     "pydantic>=2.0",
     "pydantic-settings>=2.0",

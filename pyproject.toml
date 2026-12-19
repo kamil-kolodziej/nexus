@@ -8,7 +8,7 @@ testpaths = [
 ]
 
 [tool.ruff]
-target-version = "py311"
+target-version = "py312"
 line-length = 100
 
 [tool.ruff.lint]
@@ -32,7 +32,7 @@ ignore = [
 "**/adapters/exchange_adapter.py" = ["B008"]  # SecretStr("") defaults are intentional
 
 [tool.mypy]
-python_version = "3.11"
+python_version = "3.12"
 strict = true
 warn_unreachable = true
 warn_unused_ignores = true
