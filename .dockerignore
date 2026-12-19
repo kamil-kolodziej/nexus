@@ -1,23 +1,16 @@
-.git/
-.venv/
-.vscode/
-.idea/
-__pycache__/
-*.pyc
-*.egg-info/
-dist/
-build/
-*.log
-.env*
-config.toml
-Dockerfile*
-.dockerignore
-docker-compose*.yml
-coverage/
-.pytest_cache/
-.hypothesis/
-.mypy_cache/
-*.rdb
-docs/
-README.md
-LICENSE
+# Allow-list: nothing reaches the build context except what the Dockerfiles copy
+# (workspace manifests, uv.lock, package sources and data/). Local files such as
+# .env, config.toml, agent settings, CLAUDE*.md and nexus.gif therefore stay out.
+*
+!pyproject.toml
+!uv.lock
+!.python-version
+!packages/
+!data/
+
+**/tests
+**/__pycache__
+**/*.py[cod]
+**/*.egg-info
+**/.hypothesis
+**/.pytest_cache
