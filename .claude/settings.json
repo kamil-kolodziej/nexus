@@ -1,7 +1,7 @@
 {
   "permissions": {
     "allow": [
-      "Bash(pytest packages/*)"
+      "Bash(uv run pytest packages/*)"
     ],
     "deny": [
       "Read(./.env)"
