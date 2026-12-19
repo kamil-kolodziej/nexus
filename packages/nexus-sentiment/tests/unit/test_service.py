@@ -340,7 +340,7 @@ class TestSentimentServiceDeadLetterSweep:
 
 
 class TestSentimentServiceTaskIndependence:
-    """SC-007: Consumer loop and health endpoint operate independently."""
+    """Consumer loop and health endpoint operate independently."""
 
     async def test_health_provider_works_without_consumer(self):
         config = _make_config()

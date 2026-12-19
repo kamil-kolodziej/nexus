@@ -30,7 +30,7 @@ class IngestionService:
     """Orchestrates adapter tasks with independent failure handling.
 
     Uses manual asyncio.create_task + add_done_callback for adapter isolation
-    (NO TaskGroup — a failing adapter must not cancel siblings per FR-004).
+    (NO TaskGroup — a failing adapter must not cancel siblings).
     """
 
     def __init__(self, config: IngestionConfig) -> None:
@@ -93,7 +93,7 @@ class IngestionService:
         return [adapter.health for adapter in self._adapters.values()]
 
     def _get_health(self) -> dict[str, Any]:
-        """Return RFC-shaped health body. See docs/design § Monitoring."""
+        """Return RFC-shaped health body."""
         from importlib.metadata import PackageNotFoundError, version
 
         checks: dict[str, dict[str, Any]] = {}

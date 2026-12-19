@@ -140,7 +140,7 @@ class SentimentScore(BaseModel):
     @classmethod
     def model_id_no_paths_or_credentials(cls, v: str) -> str:
         if "/" in v:
-            msg = "model_id must not contain file paths (SRC-003)"
+            msg = "model_id must not contain file paths"
             raise ValueError(msg)
         return v
 

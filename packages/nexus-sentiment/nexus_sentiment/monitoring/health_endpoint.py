@@ -1,7 +1,6 @@
 """FastAPI health endpoint for the sentiment service.
 
 Implements the RFC draft-inadarei-api-health-check response format.
-See docs/design/nexus-trading-platform-design.md § Monitoring.
 """
 
 from __future__ import annotations
@@ -78,7 +77,7 @@ class HealthEndpoint:
         logger.info("health_endpoint_started", port=self._port)
 
     def _on_task_done(self, task: asyncio.Task[None]) -> None:
-        """FR-009 supervision: log if the health endpoint task crashes."""
+        """Supervision: log if the health endpoint task crashes."""
         if task.cancelled():
             return
         exc = task.exception()

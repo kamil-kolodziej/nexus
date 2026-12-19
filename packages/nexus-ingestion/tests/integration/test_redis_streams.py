@@ -1,7 +1,7 @@
 """Integration tests for Redis Streams.
 
 Tests ExchangeAdapter → RedisPublisher → XREAD verification,
-and adapter failure isolation (SC-004).
+and adapter failure isolation.
 """
 
 from __future__ import annotations
@@ -137,7 +137,7 @@ class TestRedisStreamPublish:
 
 
 class TestAdapterFailureIsolation:
-    """SC-004: One failing adapter must not affect others."""
+    """One failing adapter must not affect others."""
 
     @pytest.mark.asyncio
     async def test_surviving_adapter_continues_after_crash(self, redis_client) -> None:

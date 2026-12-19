@@ -84,7 +84,7 @@ class SentimentService:
 
         self._running = True
 
-        # FR-009: independent tasks with add_done_callback, no TaskGroup
+        # independent tasks with add_done_callback, no TaskGroup
         self._consumer_task = asyncio.create_task(self._consumer_loop(), name="sentiment-consumer")
         self._consumer_task.add_done_callback(self._on_consumer_done)
 
@@ -184,7 +184,7 @@ class SentimentService:
             )
             return
 
-        # FR-002: Combine headline + body_summary
+        # Combine headline + body_summary
         if article.body_summary:
             combined_text = f"{article.headline}. {article.body_summary}"
         else:
@@ -197,7 +197,7 @@ class SentimentService:
             result_score = 0.0
             result_confidence = 0.0
         else:
-            # FR-008: Run inference in thread pool
+            # Run inference in thread pool
             try:
                 loop = asyncio.get_running_loop()
                 result = await loop.run_in_executor(None, self._processor.analyze, combined_text)
@@ -219,7 +219,7 @@ class SentimentService:
                     Severity.HIGH,
                     f"Inference failed for {article.url}",
                 )
-                # SRC-004: do NOT XACK — leave pending for retry/claim
+                # do NOT XACK — leave pending for retry/claim
                 return
 
         # Build effective asset list
@@ -260,7 +260,7 @@ class SentimentService:
             if self._timescale_writer:
                 self._timescale_writer.enqueue(sentiment_event)
 
-        # FR-006: XACK only after all publishes succeed
+        # XACK only after all publishes succeed
         if all_published:
             await self._redis.xack(  # type: ignore[no-untyped-call]
                 self._config.input_stream, self._config.consumer_group, message_id
@@ -357,7 +357,7 @@ class SentimentService:
         await self._health_publisher.publish(alert)
 
     def _get_health(self) -> dict[str, Any]:
-        """Return RFC-shaped health body. See docs/design § Monitoring."""
+        """Return RFC-shaped health body."""
         from importlib.metadata import PackageNotFoundError, version
 
         checks: dict[str, dict[str, Any]] = {}

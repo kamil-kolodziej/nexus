@@ -215,9 +215,6 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Design docs
-docs/design/
-docs/plans/
 
 # Local config (may contain credentials)
 config.toml

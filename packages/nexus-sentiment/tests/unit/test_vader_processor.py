@@ -24,7 +24,7 @@ class TestVaderProcessor:
     @given(text=st.text(min_size=1, max_size=500))
     @settings(max_examples=100)
     def test_score_in_range(self, text):
-        """SC-005: score must be in [-1.0, +1.0] for all inputs."""
+        """score must be in [-1.0, +1.0] for all inputs."""
         proc = VaderProcessor()
         proc._load_sync()
         result = proc.analyze(text)
@@ -33,7 +33,7 @@ class TestVaderProcessor:
     @given(text=st.text(min_size=1, max_size=500))
     @settings(max_examples=100)
     def test_confidence_in_range(self, text):
-        """SC-005: confidence must be in [0.0, 1.0] for all inputs."""
+        """confidence must be in [0.0, 1.0] for all inputs."""
         proc = VaderProcessor()
         proc._load_sync()
         result = proc.analyze(text)

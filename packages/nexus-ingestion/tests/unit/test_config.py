@@ -79,7 +79,7 @@ def test_init_overrides_env_and_toml(tmp_path: Path, monkeypatch: pytest.MonkeyP
 def test_toml_credentials_ignored_and_warned(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """SRC-003: api_key/api_secret in TOML must not load into config and must warn."""
+    """api_key/api_secret in TOML must not load into config and must warn."""
     config_file = tmp_path / "config.toml"
     config_file.write_text(
         '[exchange]\napi_key = "secret"\napi_secret = "topsecret"\n',
@@ -93,7 +93,7 @@ def test_toml_credentials_ignored_and_warned(
     assert config.exchange_api_secret.get_secret_value() == ""
     out = capsys.readouterr().out
     assert "ignored" in out
-    assert "SRC-003" in out
+    assert "environment variables only" in out
 
 
 def test_invalid_news_source_type_raises() -> None:

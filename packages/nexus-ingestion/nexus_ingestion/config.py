@@ -116,7 +116,7 @@ class IngestionConfig(BaseSettings):
                 _structlog.get_logger().warning(
                     "toml_credentials_ignored",
                     reason="Set NEXUS_EXCHANGE_API_KEY and NEXUS_EXCHANGE_API_SECRET "
-                    "via environment variables only (SRC-003).",
+                    "via environment variables only.",
                 )
             if "id" in exchange:
                 settings["exchange_id"] = exchange["id"]

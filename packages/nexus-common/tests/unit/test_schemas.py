@@ -4,7 +4,7 @@ These tests validate MarketEvent + payload types respect constraints:
 - Price positivity
 - OrderBook ordering
 - Semver schema_version
-- Credential exclusion in serialized output (SRC-003)
+- Credential exclusion in serialized output
 """
 
 from __future__ import annotations
@@ -222,7 +222,7 @@ class TestMarketEventProperties:
         assert isinstance(tick, Tick)
 
     def test_to_redis_fields_excludes_credentials(self) -> None:
-        """SRC-003: No credentials in serialized output."""
+        """No credentials in serialized output."""
         event = MarketEvent(
             source="binance:exchange",
             asset="BTC/USDT",

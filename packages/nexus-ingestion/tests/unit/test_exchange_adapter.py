@@ -1,7 +1,7 @@
 """Unit tests for ExchangeAdapter.
 
 Tests normalization of Tick/OrderBookUpdate/Trade/Candle,
-read-only access (SRC-001), and malformed payload handling.
+read-only access, and malformed payload handling.
 """
 
 from __future__ import annotations
@@ -117,7 +117,7 @@ class TestCandleNormalization:
 
 
 class TestReadOnlyAccess:
-    """SRC-001: Verify no exchange write operations."""
+    """Verify no exchange write operations."""
 
     def test_no_create_order_calls(self) -> None:
         from nexus_ingestion.adapters import exchange_adapter
@@ -129,7 +129,7 @@ class TestReadOnlyAccess:
 
 
 class TestCredentialHandling:
-    """SRC-003: Credentials must be stored as SecretStr and never exposed in repr."""
+    """Credentials must be stored as SecretStr and never exposed in repr."""
 
     def test_credentials_stored_as_secret_str(self) -> None:
         from pydantic import SecretStr

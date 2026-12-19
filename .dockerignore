@@ -19,6 +19,5 @@ coverage/
 .mypy_cache/
 *.rdb
 docs/
-specs/
 README.md
 LICENSE
