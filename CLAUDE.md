@@ -1,201 +1,123 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Guidance for Claude Code and contributors working in this repository.
 
-## What Nexus Is
+## What this is
 
-A fully automated multi-asset trading platform with seconds-level execution. Multiple pluggable weighted strategies (technical, ML, sentiment, arbitrage, statistical, rule-based) independently produce signals that feed a signal aggregation layer which emits trade decisions. Supports paper trading and backtesting through the **same code paths** as live trading — the only difference is the executor implementation.
+Python monorepo for an automated trading platform. Three packages exist:
 
-## Planned Monorepo Structure
+| Package | Contents |
+|---|---|
+| `packages/nexus-common` | Pydantic schemas (`MarketEvent` + payload models, `HealthAlert`, enums), `configure_logging`, `create_redis_client` |
+| `packages/nexus-ingestion` | Service: ccxt.pro exchange adapter + RSS news adapter → Redis Streams and TimescaleDB; `/health` on :8080 |
+| `packages/nexus-sentiment` | Service: scores news from Redis with VADER or FinBERT, fans out one score per matched asset; `/health` on :8081 |
 
-```
-packages/
-  nexus-common/       ← shared types: MarketEvent, Signal, TradeIntent, serialization  [EXISTS]
-  nexus-ingestion/    ← data source adapters service                                    [EXISTS]
-  nexus-exchange/     ← ExchangeConnector protocol + ccxt/ib_insync implementations
-  nexus-strategies/   ← Strategy interface, built-in strategies, Strategy Manager
-  nexus-aggregator/   ← signal aggregation service (consumes Signal, emits TradeIntent)
-  nexus-risk/         ← Risk Manager, 5-layer safety, state machine
-  nexus-executor/     ← Execution engine, order lifecycle, position tracker
-  nexus-api/          ← FastAPI backend for dashboard
-  nexus-sentiment/    ← NLP sentiment pipeline: consumes NewsArticle, produces SentimentScore
-  nexus-backtest/     ← backtesting engine + simulated executor
-dashboard/            ← React + TypeScript frontend
-```
-
-## Platform Data Flow
+## Data flow
 
 ```
-Exchanges/APIs → nexus-ingestion → Redis Streams → nexus-strategies (per strategy process)
-                                        │                                     ↓ Signal
-                                        └─→ nexus-sentiment (NewsArticle → SentimentScore → Redis Streams → nexus-strategies)
-                                               nexus-aggregator (signal aggregation)
-                                                          ↓ TradeIntent
-                                                  nexus-risk (5-layer validation)
-                                                          ↓
-                                               nexus-executor (ccxt) → Exchanges
-                                                          ↓
-                                         Redis (hot state) + TimescaleDB (history)
-                                                          ↓
-                                         nexus-api → WebSocket → dashboard
+exchange (ccxt.pro WS: ticker, order book, trades, 1m OHLCV) ─┐
+RSS feeds (polled) ────────────────────────────────────────────┴→ nexus-ingestion
+    ├→ nexus:market-events            (TICK, ORDER_BOOK_UPDATE, TRADE, CANDLE)
+    ├→ nexus:news-events              (NEWS_ARTICLE)
+    ├→ nexus:ingestion-health-events  (HealthAlert)
+    └→ TimescaleDB market_events      (every event, payload as JSONB)
+
+nexus:news-events → nexus-sentiment (consumer group nexus-sentiment-group, data/asset_dictionary.yaml)
+    ├→ nexus:sentiment-events         (SENTIMENT_SCORE per matched asset, or asset=None)
+    ├→ nexus:sentiment-health-events
+    └→ TimescaleDB sentiment_scores
 ```
 
-## Core Domain Types (cross all service boundaries)
-
-All defined in `nexus-common` and shared across packages:
-
-- **`MarketEvent`** — normalized envelope for all ingested data: `source`, `asset` (`None` for non-asset events, never `""`), `timestamp` (UTC), `event_type`, `schema_version` (semver), `payload` (dict validated via `validated_payload()`)
-- **`Signal`** — strategy output: `strategy_name`, `asset`, `direction` (BUY/SELL/HOLD), `confidence` (0.0–1.0), `timestamp`, `reasoning`, `expiry`
-- **`TradeIntent`** — aggregator output: `asset`, `direction`, `composite_score`, `contributing_signals[]`, `timestamp`
+All `nexus:*` names are Redis Streams, configurable in `config.example.toml`. Nothing in this repo consumes
+`nexus:market-events` or `nexus:sentiment-events`, and no service writes the `health_alerts` table.
 
 ## Commands
 
-**Install (from repo root):**
+Python 3.11+. Quote the extras so zsh does not glob them.
+
 ```bash
-pip install -e packages/nexus-common[dev] -e packages/nexus-ingestion[dev] -e packages/nexus-sentiment[dev]
+pip install -e "packages/nexus-common[dev]" -e "packages/nexus-ingestion[dev]" -e "packages/nexus-sentiment[dev]"
+pip install -e "packages/nexus-sentiment[finbert]"    # optional: transformers + torch
+pip install pre-commit && pre-commit install           # once per clone
+pre-commit run --all-files                             # ruff, ruff-format, mypy, bandit, detect-secrets
+
+pytest                                                 # all testpaths, including integration
+pytest packages/nexus-common/tests packages/nexus-ingestion/tests/unit packages/nexus-sentiment/tests/unit   # no Docker
+pytest packages/nexus-ingestion/tests/integration packages/nexus-sentiment/tests/integration               # Docker daemon
+pytest packages/nexus-ingestion/tests/contract packages/nexus-sentiment/tests/contract --snapshot-update      # intended format change
+pytest "packages/nexus-ingestion/tests/unit/test_exchange_adapter.py::TestTickNormalization::test_valid_ticker_produces_tick_event"
 ```
 
-For the FinBERT processor (optional, ~440 MB model download on first run):
+CI (`.github/workflows/ci.yml`): pre-commit, unit tests with `--cov` (fails under 85 %), contract tests with
+`--snapshot-warn-unused`, integration tests, `pip-audit` (including `[finbert]`), Trivy scan of both images.
+
 ```bash
-pip install -e packages/nexus-sentiment[finbert]
+cp config.example.toml config.toml                     # read by both services; NEXUS_CONFIG_FILE overrides the path
+docker compose -f docker-compose.dev.yml up -d         # Redis :6379 + TimescaleDB :5432 only
+python -m nexus_ingestion.main
+python -m nexus_sentiment.main
+
+cp .env.example .env                                   # docker-compose.yml loads it as env_file
+docker compose up --build                              # infra + both services
+NEXUS_PROCESSOR_TYPE=finbert docker compose up --build nexus-sentiment   # image with transformers + torch
 ```
 
-**Set up pre-commit hooks (once after cloning):**
-```bash
-pip install pre-commit
-pre-commit install
-```
+`NEXUS_LOG_ENV=development` gives console logs instead of JSON.
 
-**Run pre-commit manually against all files:**
-```bash
-pre-commit run --all-files
-```
+## Conventions and invariants
 
-**Run all tests:**
-```bash
-pytest
-```
+- **`MarketEvent`** (`nexus_common.schemas`) is the envelope for everything on the wire: `source`,
+  `asset: str | None`, `timestamp` (naive values become UTC), `event_type: EventType`, `schema_version` (`X.Y.Z`),
+  `payload: dict`. The envelope does **not** validate the payload: consumers call `event.validated_payload()` or
+  `Model.model_validate(event.payload)`. Payload models enforce `Tick` ask ≥ bid > 0; `OrderBookUpdate` bids
+  descending, asks ascending; `Candle` high/low bounds; `NewsArticle` http(s) URL and `body_summary` ≤ 1000 chars;
+  `SentimentScore` score in [-1, 1], confidence in [0, 1], `asset` `None` or non-empty, `model_id` without `/`.
+- **Wire format**: `to_redis_fields()` / `from_redis_fields()` give a flat `str` map (`asset=None` ↔ `""`, payload
+  as JSON). Syrupy snapshots in `tests/contract/__snapshots__/` pin it; a snapshot diff is a breaking change.
+- **Adapters** subclass `BaseAdapter` (`connect / subscribe / run / stop`) and reach the rest of the service only
+  through the injected `event_callback` and `health_callback`. Emit with `await self._emit_event(event)` (counts the
+  event, accepts sync or async callbacks). Adapters never import publishers or writers; `main.py` wires everything.
+- **Task isolation**: long-running work is `asyncio.create_task` + `add_done_callback`, never `TaskGroup`, so one
+  failure does not cancel siblings. `IngestionService` restarts a crashed adapter with exponential backoff
+  (`[supervisor]`). `ExchangeAdapter.run()` waits on its watch tasks with `asyncio.wait(..., ALL_COMPLETED)` and keeps
+  reconnect counters per stream. `asyncio.gather(..., return_exceptions=True)` is used only on shutdown.
+- **Redis**: Streams only (`XADD` with approximate `MAXLEN`); no Pub/Sub, no key/value state. `RedisPublisher`
+  buffers in a bounded deque on failure (oldest dropped) and drains it in order via a pipeline on the next successful
+  publish. `HealthPublisher` never buffers. `nexus-sentiment` XACKs only after every fan-out publish succeeds; a
+  message whose inference failed stays pending until the `XAUTOCLAIM` sweep ACKs it as `DEAD_LETTER_CLAIMED` (no re-score).
+- **TimescaleDB**: writers batch through a bounded `asyncio.Queue` into `copy_records_to_table`; a batch is retried
+  3 times, then dropped with a `PERSISTENCE_ERROR` alert.
+- **Logging**: structlog only, `structlog.get_logger()` at module level or `.bind(adapter_id=...)` per object.
+  Snake_case event name plus keyword args, no format strings: `logger.warning("redis_publish_failed", error=str(exc))`.
+  Only `main.py` calls `configure_logging(env=config.log_env)`, right after loading config; stdlib loggers
+  (uvicorn, asyncpg, ccxt) go through the same renderer.
+- **Config** (`IngestionConfig`, `SentimentConfig`; pydantic-settings, prefix `NEXUS_`), highest wins: init kwargs →
+  `NEXUS_*` env vars → TOML (`NEXUS_CONFIG_FILE`, default `./config.toml`) → defaults. TOML sections are mapped by
+  hand in `_toml_config_settings_source`; a new ingestion field also needs a non-default value in
+  `tests/fixtures/config_all_fields.toml` and an assertion in `test_toml_all_sections_map_correctly`.
+  Sentiment reads `[sentiment]`, falling back to `[redis] url` and `[timescaledb] dsn`.
+- **Secrets**: exchange keys only via `NEXUS_EXCHANGE_API_KEY` / `NEXUS_EXCHANGE_API_SECRET`, held as `SecretStr`;
+  keys in TOML are ignored with a `toml_credentials_ignored` warning. Python never reads `.env`, only `docker compose`
+  does. Redis URLs are logged without credentials. Mark deliberate dev credentials `# pragma: allowlist secret`
+  (detect-secrets, `.secrets.baseline`).
+- **Tests** per package: `tests/unit/` (mocked), `tests/contract/` (syrupy), `tests/integration/` (testcontainers
+  starts its own containers; the compose stack is not needed). `asyncio_mode = "auto"` and
+  `--import-mode=importlib` are set in the root and package `pyproject.toml`. Ruff relaxes `S`, `B`, `ASYNC` in tests.
 
-**Run a single test file:**
-```bash
-pytest packages/nexus-ingestion/tests/unit/test_exchange_adapter.py
-```
+## Pitfalls
 
-**Run a single test by name:**
-```bash
-pytest -k "test_valid_ticker_produces_tick_event"
-```
-
-**Run only unit tests (no Docker required):**
-```bash
-pytest packages/nexus-ingestion/tests/unit packages/nexus-common/tests
-```
-
-**Run integration tests (requires Docker):**
-```bash
-docker compose -f docker-compose.dev.yml up -d
-pytest packages/nexus-ingestion/tests/integration
-```
-
-**Update contract snapshots (syrupy):**
-```bash
-pytest packages/nexus-ingestion/tests/contract --snapshot-update
-```
-
-**Run the ingestion service:**
-```bash
-cp config.example.toml config.toml  # edit as needed
-NEXUS_EXCHANGE_API_KEY=... NEXUS_EXCHANGE_API_SECRET=... python -m nexus_ingestion.main
-```
-
-**Run the sentiment service locally:**
-```bash
-docker compose -f docker-compose.dev.yml up -d   # needs Redis + TimescaleDB
-python -m nexus_sentiment.main                    # consumes nexus:news-events, publishes nexus:sentiment-events
-```
-
-**Run the full stack (all services in containers):**
-```bash
-cp .env.example .env                # add credentials for live trading (sandbox works without)
-cp config.example.toml config.toml  # edit news sources, assets, etc.
-docker compose up --build
-curl http://localhost:8080/health   # ingestion
-curl http://localhost:8081/health   # sentiment
-```
-
-## Spec Maintenance (speckit)
-
-This project uses **speckit** — specs live in `specs/<feature-id>/` and are the source of truth for requirements, data models, contracts, and tasks. Each feature has: `spec.md`, `plan.md`, `data-model.md`, `tasks.md`, `quickstart.md`, `contracts/`, and `checklists/`.
-
-After any implementation change, update the relevant spec files to stay in sync with the code:
-
-- **Behaviour changed** (e.g. edge case works differently than specified) → update the edge case in `spec.md`
-- **Data model changed** (field added, type changed, new entity) → update `data-model.md` and the relevant `contracts/` file
-- **New task completed** → add it as `[X]` in `tasks.md`
-- **Feature fully implemented** → set `**Status**: Implemented` in `spec.md`
-
-Specs describe what the code *does*, not what was originally intended. If code and spec diverge, update the spec to match the code.
-
-## Adapter Pattern (nexus-ingestion)
-
-All adapters subclass `BaseAdapter` and implement `connect() / subscribe() / run() / stop()`. Adapters communicate **only** via two injected callbacks stored on `BaseAdapter`:
-- `_event_callback(MarketEvent)` — normalized data events; call via `await self._emit_event(event)` (defined on `BaseAdapter`, handles `record_event()` and coroutine-vs-sync dispatch)
-- `_health_callback(HealthAlert)` — state change and error alerts
-
-Adapters never import publishers or writers directly. This same callback-injection pattern is the model for inter-component wiring across the platform.
-
-## Service Isolation (FR-004)
-
-`IngestionService` runs each adapter as an independent `asyncio.create_task` with `add_done_callback`. A crashing adapter restarts with exponential backoff. **No `asyncio.TaskGroup`** — one failure must never cancel siblings. Within `ExchangeAdapter.run()`, watch streams are supervised with `asyncio.wait(..., return_when=ALL_COMPLETED)` — never `asyncio.gather` — so a crashing stream task does not cancel its siblings. Per-stream reconnect counters (`_stream_reconnect_attempts`) prevent shared-counter inflation when multiple streams fail simultaneously. This same isolation principle applies to strategy processes in `nexus-strategies` (one process per strategy) and exchange connectors in `nexus-executor`.
-
-## Redis Usage Pattern
-
-- **Redis Pub/Sub** — real-time market data notifications (ticks, order books) where minimal latency matters and message loss is acceptable
-- **Redis Streams with consumer groups** — durable delivery for trade intents and risk decisions (at-least-once, replayable)
-- **Redis as hot state cache** — current prices, order books, positions, active signals
-
-`RedisPublisher` buffers events in a bounded deque on disconnect and flushes via pipeline on reconnect. `HealthPublisher` does **not** buffer — alerts are dropped when Redis is unavailable to avoid circular dependencies.
-
-## Logging
-
-All services use **structlog** (in `nexus-common`). Never use `logging.getLogger(__name__)`.
-
-- Module-level: `logger = structlog.get_logger()`
-- Per-object (preferred for adapters/publishers): `self._logger = structlog.get_logger().bind(adapter_id=self.adapter_id)`
-- Log calls use snake_case event names + keyword args — never printf-style format strings:
-  ```python
-  self._logger.info("exchange_adapter_connected", sandbox=self._sandbox, assets=self._assets)
-  self._logger.error("batch_write_failed", max_retries=max_retries, error=str(e), exc_info=True)
-  ```
-- Call `configure_logging(env=config.log_env)` once at service startup (inside `run()`, after `IngestionConfig()` is loaded), never in library code. Controlled via `NEXUS_LOG_ENV` env var or `log_env` in `config.toml [monitoring]`. `"development"` → human-readable console; `"production"` (default) → JSON.
-- The stdlib integration is wired automatically — foreign loggers (uvicorn, asyncpg, ccxt) also emit structured output.
-
-## Config Precedence
-
-`IngestionConfig` (pydantic-settings) loads in this order (highest wins):
-1. Explicit `__init__` kwargs
-2. `NEXUS_*` environment variables
-3. `config.toml` (path overridden by `NEXUS_CONFIG_FILE`)
-4. Defaults
-
-Exchange credentials must be set via env vars only (`NEXUS_EXCHANGE_API_KEY`, `NEXUS_EXCHANGE_API_SECRET`), never in TOML.
-
-## Test Layout
-
-| Directory | Type | Infra needed |
-|-----------|------|-------------|
-| `tests/unit/` | Pure unit, all mocked | None |
-| `tests/integration/` | Real containers via testcontainers | Docker |
-| `tests/contract/` | Syrupy snapshot tests for serialization stability | None |
-
-Integration tests auto-skip if `testcontainers` is not importable. Root `pytest` config: `asyncio_mode = "auto"`, `--import-mode=importlib`.
-
-## Backtesting Principle
-
-The backtesting engine runs identical strategy, aggregation, and risk code. Only the executor is swapped for a simulated implementation modeling slippage, latency, partial fills, fees, and market impact. No separate backtesting code paths that can diverge from production — paper trading mode is the same single flag.
-
-## Storage
-
-- **TimescaleDB** — all market events, trade history, audit trail, backtest queries. Schema at `docker/timescaledb/init.sql` (mounted into TimescaleDB via Docker Compose on first startup). Writes use `asyncpg.copy_records_to_table` (no ORM in the hot path).
-- **Redis** — hot state (prices, positions, active signals)
-- **ClickHouse** — planned for large-scale analytics and reporting
+- `requires-python` says `>=3.10`, but `nexus-common` uses `enum.StrEnum` and `datetime.UTC`; CI and images use 3.11.
+- Integration tests skip only when `testcontainers` cannot be imported, not when Docker is unavailable.
+- `processor_type = "finbert"` without the `[finbert]` extra fails at startup with `ImportError`. The first FinBERT run
+  downloads `ProsusAI/finbert` from Hugging Face. Unit tests mock the pipeline; some skip depending on whether
+  `transformers` is installed.
+- The sentiment consumer group is created at `$`: news published before the group first exists is never scored.
+- `ExchangeAdapter` drops as malformed any event whose timestamp is more than `timestamp_tolerance` s from now.
+- `init.sql` runs only on an empty TimescaleDB volume. Integration tests create their schema inline; change both.
+- `docker-compose.yml` sets `NEXUS_HEALTH_HOST=0.0.0.0` only for ingestion; sentiment binds `/health` to
+  `[sentiment] health_host` (127.0.0.1 in the example), so `localhost:8081` is unreachable from the host until changed.
+- Both services share the `NEXUS_` prefix and field names (`health_port`, `redis_url`, `batch_size`, `log_env`, ...);
+  an exported variable affects both when run from one shell.
+- Publishers, `HealthEndpoint` and `TimescaleWriter` are separate copies in each service package; fix both.
+- CI's ruff and mypy are the versions pinned in `.pre-commit-config.yaml`; newer local versions report extra
+  findings. mypy (strict) checks `packages/*/nexus_*` only, not tests.
