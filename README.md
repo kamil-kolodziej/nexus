@@ -1,153 +1,146 @@
 # Nexus
 
-A fully automated multi-asset trading platform with seconds-level execution. Multiple pluggable weighted strategies — technical, ML, sentiment, on-chain, statistical, arbitrage — run independently and produce signals. A signal aggregation layer combines those signals into trade decisions, which then pass through a 5-layer risk manager before reaching the execution engine.
+Nexus is a Python platform for automated trading, built as event-driven services that talk through Redis Streams.
+Today it collects market data and news and scores news sentiment. Strategies, risk checks, order execution and a
+dashboard are planned and not built yet; see the [roadmap](#roadmap).
 
-![Nexus dashboard preview](nexus.gif)
+![Preview of the planned Nexus dashboard: a matrix of trading signals per asset and horizon](nexus.gif)
 
-## What makes it different
+*Design preview of the target dashboard. It is not built yet.*
 
-Most trading platforms run one strategy at a time, or let multiple strategies operate independently without coordinating. Nexus takes a different approach:
+## What works today
 
-- Every strategy votes with a confidence score (0.0–1.0) and a direction (BUY/SELL/HOLD)
-- Strategies are scoped to trading horizons (SCALP, INTRADAY, SWING, POSITION) — each horizon is independent, so a SCALP SELL and a SWING BUY on the same asset can coexist as separate positions
-- Strategy weights are configurable per `(strategy, horizon)` pair and apply immediately from the dashboard
-- The aggregation layer is designed as a swappable service — the public implementation is deliberately simple; you can drop in your own aggregation logic by subclassing `TradeIntentService` without changing anything else
-- Same code paths for live trading, paper trading, and backtesting — no divergence between what was backtested and what runs live
+Three packages in one `uv` workspace:
 
-## Architecture
-
-Event-driven microservices, all Python, deployed via Docker Compose.
-
-```
-Exchanges/APIs → nexus-ingestion → Redis Streams → nexus-strategies (per strategy)
-                       │                                  ↓ Signal
-                       └─→ nexus-sentiment ──→ Redis Streams ─┘
-                                               nexus-aggregator (signal aggregation)
-                                                          ↓ TradeIntent
-                                                  nexus-risk (5-layer validation)
-                                                          ↓
-                                               nexus-executor (ccxt) → Exchanges
-                                                          ↓
-                                         Redis (hot state) + TimescaleDB (history)
-                                                          ↓
-                                         nexus-api → WebSocket → dashboard
-```
-
-### Services
-
-| Package | Role |
+| Package | What it does |
 |---|---|
-| `nexus-common` | Shared types: `MarketEvent`, `Signal`, `TradeIntent`, serialization |
-| `nexus-ingestion` | Data source adapters: exchanges (ccxt.pro WebSocket) and news (RSS). Publishes `MarketEvent` and `NewsArticle` events to Redis Streams |
-| `nexus-sentiment` | NLP pipeline that consumes `NewsArticle` events, scores them with VADER or FinBERT, fans out one `SentimentScore` per asset/sector |
-| `nexus-strategies` | Strategy interface, built-in strategies, Strategy Manager with hot-reload |
-| `nexus-aggregator` | Signal aggregation service, emits `TradeIntent` |
-| `nexus-risk` | 5-layer risk validation, progressive state machine |
-| `nexus-executor` | Order lifecycle, smart routing, position tracking (ccxt + ib_insync) |
-| `nexus-api` | FastAPI backend for the dashboard |
-| `nexus-backtest` | Backtesting engine with simulated executor |
-| `dashboard` | React + TypeScript frontend |
+| `nexus-common` | Pydantic event schemas (`MarketEvent`, payload models, `HealthAlert`), structured logging, Redis client |
+| `nexus-ingestion` | Streams ticker, order book, trades and 1-minute candles from an exchange (ccxt.pro WebSocket) and polls RSS feeds. Publishes to Redis Streams and stores every event in TimescaleDB. `/health` on port 8080 |
+| `nexus-sentiment` | Reads news from Redis, scores it with VADER or FinBERT, matches articles to assets through `data/asset_dictionary.yaml`, and publishes one score per matched asset. `/health` on port 8081 |
 
-### Signal Aggregation
-
-The aggregator tracks active signals per `(asset, horizon)` and emits a `TradeIntent` when the strongest signal exceeds a configurable confidence threshold. The dashboard shows the current signal state per asset:
-
-```
-Asset       | Score  | Direction | Active Signals | Strongest Signal    | Updated
-BTC/USDT    | +0.91  | BUY       | 3              | Technical (0.91)    | 12s ago
-ETH/USDT    | -0.88  | SELL      | 2              | Sentiment (-0.88)   | 3s ago
-AAPL        | +0.31  | HOLD      | 1              | Technical (0.31)    | 45s ago
-EUR/USD     | +0.85  | BUY       | 2              | Arbitrage (0.85)    | 1s ago
+```mermaid
+flowchart LR
+    WS["Exchange WebSocket<br/>(ccxt.pro)"] --> ING[nexus-ingestion]
+    RSS[RSS feeds] --> ING
+    ING --> ME[["nexus:market-events"]]
+    ING --> NE[["nexus:news-events"]]
+    ING --> IH[["nexus:ingestion-health-events"]]
+    ING --> DB[("TimescaleDB<br/>market_events")]
+    NE --> SEN["nexus-sentiment<br/>VADER or FinBERT"]
+    SEN --> SE[["nexus:sentiment-events"]]
+    SEN --> SH[["nexus:sentiment-health-events"]]
+    SEN --> DB2[("TimescaleDB<br/>sentiment_scores")]
+    ING -.- H1["/health :8080"]
+    SEN -.- H2["/health :8081"]
 ```
 
-Score range: **-1.0 (strong sell)** to **+1.0 (strong buy)**. The aggregator is a swappable service — implement `TradeIntentService` to replace the default logic with your own.
+Nothing in this repository reads `nexus:market-events` or `nexus:sentiment-events` yet; the strategy layer will.
 
-### Risk State Machine
+Engineering highlights:
 
-The Risk Manager runs a progressive state machine — not binary on/off:
+- **Isolated adapters.** Each data source runs as its own task. A crashed adapter is restarted with exponential
+  backoff and does not stop the others.
+- **Pinned wire format.** Events are flat string maps in Redis. Snapshot tests (syrupy) fail on any change of the format.
+- **Tests at several levels.** Unit tests, property-based tests (Hypothesis), contract tests, and integration tests
+  against real Redis and TimescaleDB started by testcontainers. CI requires 85 % coverage.
+- **Static checks.** ruff, mypy in strict mode, bandit and detect-secrets run in pre-commit and in CI. CodeQL runs on
+  every pull request and weekly.
+- **Supply chain.** Dependencies are locked in `uv.lock` and the lock is audited with `pip-audit` in CI. Both images
+  are built from the lock file, run as a non-root user, and are scanned with Trivy.
+- **Delivery.** If Redis is unavailable, the publishers keep events in a bounded buffer and send them when it is back;
+  when the buffer is full the oldest events are dropped. The sentiment service uses a consumer group and acknowledges
+  a message after its scores are published. Some edge cases are still open, so treat delivery as best effort for now.
 
+## Quick start
+
+You need Docker (with Compose). For development you also need [uv](https://docs.astral.sh/uv/).
+
+```bash
+git clone https://github.com/kamil-kolodziej/nexus.git && cd nexus
+cp config.example.toml config.toml
+cp .env.example .env
+docker compose up --build
 ```
-NORMAL → CAUTIOUS → RESTRICTED → HALTED → EMERGENCY
+
+By default the exchange adapter runs against the Binance sandbox and needs no API keys. In another terminal:
+
+```bash
+curl localhost:8080/health      # nexus-ingestion
+curl localhost:8081/health      # nexus-sentiment
+docker compose exec redis redis-cli XLEN nexus:market-events
+docker compose exec timescaledb psql -U nexus -c "SELECT event_type, count(*) FROM market_events GROUP BY 1"
 ```
 
-Position sizes are reduced at each stage (50% in CAUTIOUS, 25% in RESTRICTED) and new entries are blocked entirely in HALTED. Every transition is logged and alerted.
+The example config has no news sources, so nothing reaches the sentiment service. To see scores, add a feed to
+`config.toml` (the example file has a commented template) and restart ingestion, then check
+`XLEN nexus:sentiment-events` or `SELECT count(*) FROM sentiment_scores`.
 
-### Backtesting
+Ways to run it:
 
-The backtesting engine replays historical data through the **same strategy, aggregation, and risk code** — only the executor is swapped for a simulated implementation. No separate backtesting code paths that can diverge from production behavior.
+| Goal | Command |
+|---|---|
+| Full stack, VADER (default) | `docker compose up --build` |
+| Full stack, FinBERT | `NEXUS_PROCESSOR_TYPE=finbert docker compose up --build` |
+| One service and its Redis and TimescaleDB | `docker compose up --build nexus-sentiment` |
+| Only Redis and TimescaleDB, services on the host | `docker compose -f docker-compose.dev.yml up -d`, then `uv run python -m nexus_ingestion.main` and `uv run python -m nexus_sentiment.main` (after `uv sync`, see below) |
 
-Modes: historical replay, walk-forward analysis, strategy comparison.
+FinBERT makes the image large (transformers and torch) and downloads the `ProsusAI/finbert` model on first start. Its
+weights are licensed CC BY-NC-SA 4.0 (non-commercial) according to their Hugging Face page. For a host run with
+FinBERT add `--extra finbert` to `uv sync`.
+
+Both services read the same `config.toml`, and environment variables override it. Set `NEXUS_LOG_ENV=development` for
+readable console logs instead of JSON. Stop everything with `docker compose down` (add `-v` to delete the data).
+
+## Development
+
+```bash
+uv sync --all-packages --extra dev      # creates .venv from uv.lock
+uv run pre-commit install               # once per clone: ruff, mypy, bandit, detect-secrets
+uv run pre-commit run --all-files
+
+# unit tests with coverage (threshold 85 %)
+uv run pytest packages/nexus-common/tests packages/nexus-ingestion/tests/unit packages/nexus-sentiment/tests/unit --cov
+# contract tests (snapshots of the Redis wire format)
+uv run pytest packages/nexus-ingestion/tests/contract packages/nexus-sentiment/tests/contract --snapshot-warn-unused
+# integration tests: need a Docker daemon, start their own containers, not the compose stack
+uv run pytest packages/nexus-ingestion/tests/integration packages/nexus-sentiment/tests/integration
+
+# dependency audit, as in CI
+uv export --locked --all-packages --all-extras --all-groups --no-emit-workspace --output-file requirements.lock.txt
+uv run pip-audit --requirement requirements.lock.txt --no-deps --disable-pip
+```
+
+Python 3.12 or newer is required. After changing dependencies run `uv lock` and commit `uv.lock`. More notes for
+contributors are in [CLAUDE.md](CLAUDE.md).
+
+## Configuration
+
+Highest priority first: arguments to the settings class, `NEXUS_*` environment variables, `config.toml`
+(`NEXUS_CONFIG_FILE` changes the path), defaults. Exchange API keys are read only from `NEXUS_EXCHANGE_API_KEY` and
+`NEXUS_EXCHANGE_API_SECRET`, for example in `.env`, which `docker compose` loads. Keys in `config.toml` are ignored.
+All options are in [config.example.toml](config.example.toml).
+
+## Roadmap
+
+None of this exists yet. The order is the build order.
+
+1. `nexus-strategies`: a strategy interface and one simple example strategy, such as RSI. Every strategy will emit a
+   direction (buy, sell, hold) with a confidence, scoped to a trading horizon (scalp, intraday, swing, position), so
+   signals on different horizons can coexist for the same asset.
+2. `nexus-aggregator` combines signals into trade intents. `nexus-risk` checks each intent in layers and runs a state
+   machine: NORMAL, CAUTIOUS, RESTRICTED, HALTED, EMERGENCY.
+3. `nexus-executor`: paper trading first, then real orders through ccxt and ib_insync.
+4. `nexus-api` and the dashboard (React, TypeScript), as in the preview above.
+5. `nexus-backtest`: replays history through the same strategy and risk code with a simulated executor. Live, paper
+   and backtest runs will share one code path.
+
+Later: more exchanges and ML-based strategies.
 
 ## Tech stack
 
-- **Python** — asyncio + uvloop for all services, NumPy for signal math
-- **Redis** — Pub/Sub for real-time market data, Streams with consumer groups for durable delivery
-- **TimescaleDB** — market events, trade history, audit trail
-- **ClickHouse** — large-scale analytics (planned)
-- **React + TypeScript** — dashboard frontend
-- **ccxt / ib_insync** — exchange connectivity (crypto + Interactive Brokers)
+Python 3.12, asyncio, pydantic, ccxt.pro, feedparser, FastAPI and uvicorn (health endpoints), VADER and FinBERT
+(transformers, optional), Redis Streams, TimescaleDB (asyncpg), structlog, uv, Docker Compose, GitHub Actions.
 
-## Getting started
+## License
 
-**Install:**
-```bash
-pip install -e packages/nexus-common[dev] -e packages/nexus-ingestion[dev] -e packages/nexus-sentiment[dev]
-```
-
-For the FinBERT processor (optional, ~440 MB model download on first run):
-```bash
-pip install -e packages/nexus-sentiment[finbert]
-```
-
-**Set up pre-commit hooks (run once after cloning):**
-```bash
-pip install pre-commit
-pre-commit install
-```
-
-**Run all tests:**
-```bash
-pytest
-```
-
-**Run unit tests only (no Docker required):**
-```bash
-pytest packages/nexus-ingestion/tests/unit packages/nexus-common/tests
-```
-
-**Run integration tests (requires Docker):**
-```bash
-docker compose -f docker-compose.dev.yml up -d
-pytest packages/nexus-ingestion/tests/integration
-```
-
-**Run the full stack (all services in containers):**
-```bash
-cp .env.example .env              # required; add credentials for live trading (sandbox works without)
-cp config.example.toml config.toml  # required; edit to add news sources, change assets, etc.
-docker compose up --build
-curl http://localhost:8080/health
-```
-
-**Run the ingestion service locally (infra in Docker, service on host):**
-```bash
-cp .env.example .env        # add credentials; .env is not loaded automatically by Python
-docker compose -f docker-compose.dev.yml up -d
-python -m nexus_ingestion.main  # export .env vars in your shell first
-```
-
-**Run the sentiment service locally:**
-```bash
-docker compose -f docker-compose.dev.yml up -d   # needs Redis + TimescaleDB
-python -m nexus_sentiment.main                    # consumes nexus:news-events, publishes nexus:sentiment-events
-```
-
-`.env` is only loaded automatically by `docker compose`. When running the service directly,
-export the variables in your shell first (e.g. via a zsh dotenv plugin or
-`export $(grep -v '^#' .env | xargs)`).
-
-Set `NEXUS_LOG_ENV=development` for human-readable log output (default is JSON).
-
-## Status
-
-Active development. `nexus-common`, `nexus-ingestion`, and `nexus-sentiment` are implemented. Remaining services are in design/planning.
+[GNU AGPL v3.0](LICENSE)
