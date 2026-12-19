@@ -216,5 +216,8 @@ __marimo__/
 .streamlit/secrets.toml
 
 
+# Dependency export for the local audit
+requirements.lock.txt
+
 # Local config (may contain credentials)
 config.toml
