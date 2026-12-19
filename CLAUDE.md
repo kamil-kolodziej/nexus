@@ -33,29 +33,32 @@ All `nexus:*` names are Redis Streams, configurable in `config.example.toml`. No
 
 ## Commands
 
-Python 3.11+. Quote the extras so zsh does not glob them.
+Python 3.12+ and [uv](https://docs.astral.sh/uv/). `uv.lock` is committed; CI and the images install from it.
 
 ```bash
-pip install -e "packages/nexus-common[dev]" -e "packages/nexus-ingestion[dev]" -e "packages/nexus-sentiment[dev]"
-pip install -e "packages/nexus-sentiment[finbert]"    # optional: transformers + torch
-pip install pre-commit && pre-commit install           # once per clone
-pre-commit run --all-files                             # ruff, ruff-format, mypy, bandit, detect-secrets
+uv sync --all-packages --extra dev                     # .venv with all three packages, test tools and pre-commit
+uv sync --all-packages --extra dev --extra finbert     # optional: transformers + torch
+uv run pre-commit install                              # once per clone
+uv run pre-commit run --all-files                      # ruff, ruff-format, mypy, bandit, detect-secrets
 
-pytest                                                 # all testpaths, including integration
-pytest packages/nexus-common/tests packages/nexus-ingestion/tests/unit packages/nexus-sentiment/tests/unit   # no Docker
-pytest packages/nexus-ingestion/tests/integration packages/nexus-sentiment/tests/integration               # Docker daemon
-pytest packages/nexus-ingestion/tests/contract packages/nexus-sentiment/tests/contract --snapshot-update      # intended format change
-pytest "packages/nexus-ingestion/tests/unit/test_exchange_adapter.py::TestTickNormalization::test_valid_ticker_produces_tick_event"
+uv run pytest                                          # all testpaths, including integration
+uv run pytest packages/nexus-common/tests packages/nexus-ingestion/tests/unit packages/nexus-sentiment/tests/unit   # no Docker
+uv run pytest packages/nexus-ingestion/tests/integration packages/nexus-sentiment/tests/integration               # Docker daemon
+uv run pytest packages/nexus-ingestion/tests/contract packages/nexus-sentiment/tests/contract --snapshot-update      # intended format change
+uv run pytest "packages/nexus-ingestion/tests/unit/test_exchange_adapter.py::TestTickNormalization::test_valid_ticker_produces_tick_event"
+uv lock                                                # after any dependency change; CI runs `uv lock --check`
 ```
 
-CI (`.github/workflows/ci.yml`): pre-commit, unit tests with `--cov` (fails under 85 %), contract tests with
-`--snapshot-warn-unused`, integration tests, `pip-audit` (including `[finbert]`), Trivy scan of both images.
+CI (`.github/workflows/ci.yml`) installs with `uv sync --locked`: `uv lock --check` and pre-commit, unit tests with
+`--cov` (fails under 85 %), contract tests with `--snapshot-warn-unused`, integration tests, `pip-audit` on the
+exported lock (all packages, extras and groups, including `[finbert]`), Trivy scan of both images. CodeQL has its own
+workflow.
 
 ```bash
 cp config.example.toml config.toml                     # read by both services; NEXUS_CONFIG_FILE overrides the path
 docker compose -f docker-compose.dev.yml up -d         # Redis :6379 + TimescaleDB :5432 only
-python -m nexus_ingestion.main
-python -m nexus_sentiment.main
+uv run python -m nexus_ingestion.main
+uv run python -m nexus_sentiment.main
 
 cp .env.example .env                                   # docker-compose.yml loads it as env_file
 docker compose up --build                              # infra + both services
@@ -63,6 +66,9 @@ NEXUS_PROCESSOR_TYPE=finbert docker compose up --build nexus-sentiment   # image
 ```
 
 `NEXUS_LOG_ENV=development` gives console logs instead of JSON.
+
+MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis server for the local stack. They need
+`docker-compose.dev.yml` running. Keep only the dev credentials of the compose file there, never real ones.
 
 ## Conventions and invariants
 
@@ -106,7 +112,7 @@ NEXUS_PROCESSOR_TYPE=finbert docker compose up --build nexus-sentiment   # image
 
 ## Pitfalls
 
-- `requires-python` says `>=3.10`, but `nexus-common` uses `enum.StrEnum` and `datetime.UTC`; CI and images use 3.11.
+- List settings from the environment are parsed as JSON: `NEXUS_SUBSCRIBED_ASSETS='["BTC/USDT"]'`.
 - Integration tests skip only when `testcontainers` cannot be imported, not when Docker is unavailable.
 - `processor_type = "finbert"` without the `[finbert]` extra fails at startup with `ImportError`. The first FinBERT run
   downloads `ProsusAI/finbert` from Hugging Face. Unit tests mock the pipeline; some skip depending on whether
@@ -114,10 +120,14 @@ NEXUS_PROCESSOR_TYPE=finbert docker compose up --build nexus-sentiment   # image
 - The sentiment consumer group is created at `$`: news published before the group first exists is never scored.
 - `ExchangeAdapter` drops as malformed any event whose timestamp is more than `timestamp_tolerance` s from now.
 - `init.sql` runs only on an empty TimescaleDB volume. Integration tests create their schema inline; change both.
-- `docker-compose.yml` sets `NEXUS_HEALTH_HOST=0.0.0.0` only for ingestion; sentiment binds `/health` to
-  `[sentiment] health_host` (127.0.0.1 in the example), so `localhost:8081` is unreachable from the host until changed.
 - Both services share the `NEXUS_` prefix and field names (`health_port`, `redis_url`, `batch_size`, `log_env`, ...);
   an exported variable affects both when run from one shell.
 - Publishers, `HealthEndpoint` and `TimescaleWriter` are separate copies in each service package; fix both.
+- `redis` is held below 8 in `nexus-common` and `nexus-sentiment`: redis-py 8 sets a default 5 s socket timeout that
+  interrupts blocking stream reads. Do not lift the cap without testing the sentiment consumer.
 - CI's ruff and mypy are the versions pinned in `.pre-commit-config.yaml`; newer local versions report extra
   findings. mypy (strict) checks `packages/*/nexus_*` only, not tests.
+
+## Documentation
+
+- When a feature is delivered, move it from "Roadmap" to "What works today" in `README.md` in the same change.
