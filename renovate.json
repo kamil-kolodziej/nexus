@@ -1,7 +1,15 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:base", "helpers:pinGitHubActionDigests"],
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
   "labels": ["dependencies"],
+  "pre-commit": {
+    "enabled": true
+  },
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["before 5am on monday"],
+    "automerge": false
+  },
   "packageRules": [
     {
       "description": "GitHub Actions are pinned to commit SHAs — group digest bumps into one weekly PR",
@@ -11,8 +19,24 @@
       "automerge": false
     },
     {
-      "description": "Group all dev dependency bumps into one weekly PR",
-      "matchDepTypes": ["dev"],
+      "description": "Group dev dependency bumps (uv dependency groups) into one weekly PR",
+      "matchDepTypes": ["dependency-groups"],
+      "groupName": "dev dependencies",
+      "schedule": ["on monday"],
+      "automerge": false
+    },
+    {
+      "description": "Group test tooling from the dev extras into the same weekly PR (extras are reported as project.optional-dependencies, which also holds the finbert extra)",
+      "matchDatasources": ["pypi"],
+      "matchPackageNames": [
+        "pytest",
+        "pytest-asyncio",
+        "pytest-cov",
+        "hypothesis",
+        "syrupy",
+        "httpx",
+        "testcontainers"
+      ],
       "groupName": "dev dependencies",
       "schedule": ["on monday"],
       "automerge": false
@@ -22,6 +46,31 @@
       "matchPackageNames": ["ccxt"],
       "automerge": false,
       "separateMajorMinor": true
+    },
+    {
+      "description": "Stay below redis-py 8: it sets a default socket_timeout of 5 s that interrupts blocking stream reads",
+      "matchDatasources": ["pypi"],
+      "matchPackageNames": ["redis"],
+      "allowedVersions": "<8"
+    },
+    {
+      "description": "Keep the Python version in the Dockerfiles and .python-version in one PR",
+      "matchManagers": ["dockerfile", "pyenv"],
+      "matchPackageNames": ["python"],
+      "groupName": "python",
+      "schedule": ["on monday"],
+      "automerge": false
+    },
+    {
+      "description": "requires-python is the supported minimum, a deliberate decision, not an update target",
+      "matchDepTypes": ["requires-python"],
+      "enabled": false
+    },
+    {
+      "description": "Keep the uv version in the Dockerfiles and in CI in one PR",
+      "matchPackageNames": ["astral-sh/uv", "ghcr.io/astral-sh/uv"],
+      "groupName": "uv",
+      "schedule": ["on monday"]
     },
     {
       "description": "Pre-commit hook rev pins — group and update weekly",
