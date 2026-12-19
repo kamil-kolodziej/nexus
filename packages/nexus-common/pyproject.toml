@@ -10,7 +10,8 @@ requires-python = ">=3.12"
 dependencies = [
     "pydantic>=2.0",
     "pydantic-settings>=2.0",
-    "redis[hiredis]>=5.0",
+    # redis-py 8 sets a default socket_timeout of 5 s, which interrupts blocking stream reads.
+    "redis[hiredis]>=5.0,<8",
     "structlog>=21.5",
 ]
 

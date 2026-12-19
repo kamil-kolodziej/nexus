@@ -1,3 +1,15 @@
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+nexus-common = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "pre-commit",
+    "pip-audit",
+]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 addopts = "--import-mode=importlib"
