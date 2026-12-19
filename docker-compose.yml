@@ -2,7 +2,7 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis-data:/data
     healthcheck:
@@ -12,9 +12,9 @@ services:
       retries: 3
 
   timescaledb:
-    image: timescale/timescaledb:latest-pg16
+    image: timescale/timescaledb:2.26.0-pg16
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     environment:
       POSTGRES_USER: nexus
       POSTGRES_PASSWORD: nexus_dev  # pragma: allowlist secret
@@ -58,6 +58,7 @@ services:
     environment:
       NEXUS_REDIS_URL: redis://redis:6379
       NEXUS_TIMESCALEDB_DSN: postgresql://nexus:nexus_dev@timescaledb:5432/nexus  # pragma: allowlist secret
+      NEXUS_HEALTH_HOST: "0.0.0.0"
       NEXUS_CONFIG_FILE: /app/config.toml
       NEXUS_PROCESSOR_TYPE: ${NEXUS_PROCESSOR_TYPE:-vader}
     volumes:
