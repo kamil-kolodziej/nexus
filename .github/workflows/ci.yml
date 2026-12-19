@@ -11,37 +11,38 @@ permissions:
   contents: read
 
 jobs:
-  # Runs ruff, mypy, bandit, detect-secrets. No Python deps needed — fast fail before
-  # spending time on test jobs.
+  # Runs ruff, mypy, bandit, detect-secrets with the pre-commit version locked in uv.lock,
+  # and checks that uv.lock matches the pyproject files. Fast fail before spending time on
+  # test jobs.
   pre-commit:
     name: Static analysis (pre-commit)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.0
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.0.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: "0.14.0"
           python-version: "3.12"
-          cache: pip
-      - name: Install pre-commit
-        run: pip install pre-commit
+      - name: Check that uv.lock is up to date
+        run: uv lock --check
       - name: Run pre-commit
-        run: pre-commit run --all-files
+        run: uv run --locked --only-group dev pre-commit run --all-files
 
-  # Pure logic tests — no Docker, no network. Completes in ~5s. Separated so a broken
+  # Pure logic tests — no Docker, no network. Separated so a broken
   # import or assertion fails immediately without waiting for containers to spin up.
   unit-tests:
     name: Unit tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.0
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.0.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: "0.14.0"
           python-version: "3.12"
-          cache: pip
       - name: Install packages
-        run: pip install -e "packages/nexus-common[dev]" -e "packages/nexus-ingestion[dev]" -e "packages/nexus-sentiment[dev]"
+        run: uv sync --locked --all-packages --extra dev --no-default-groups
       - name: Run unit tests
-        run: pytest packages/nexus-common/tests packages/nexus-ingestion/tests/unit packages/nexus-sentiment/tests/unit --cov --cov-report=term-missing -q
+        run: uv run --no-sync pytest packages/nexus-common/tests packages/nexus-ingestion/tests/unit packages/nexus-sentiment/tests/unit --cov --cov-report=term-missing -q
 
   # Syrupy snapshot tests that verify Redis serialization format hasn't changed.
   # No Docker needed, but kept separate from unit tests so a snapshot drift shows up
@@ -51,14 +52,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.0
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.0.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: "0.14.0"
           python-version: "3.12"
-          cache: pip
       - name: Install packages
-        run: pip install -e "packages/nexus-common[dev]" -e "packages/nexus-ingestion[dev]" -e "packages/nexus-sentiment[dev]"
+        run: uv sync --locked --all-packages --extra dev --no-default-groups
       - name: Run contract tests
-        run: pytest packages/nexus-ingestion/tests/contract packages/nexus-sentiment/tests/contract --snapshot-warn-unused -q
+        run: uv run --no-sync pytest packages/nexus-ingestion/tests/contract packages/nexus-sentiment/tests/contract --snapshot-warn-unused -q
 
   # Tests against real Redis and TimescaleDB via testcontainers (Docker). Separated
   # because they add ~2-3 min of container startup overhead — unit tests shouldn't
@@ -68,37 +69,31 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.0
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.0.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: "0.14.0"
           python-version: "3.12"
-          cache: pip
       - name: Install packages
-        run: pip install -e "packages/nexus-common[dev]" -e "packages/nexus-ingestion[dev]" -e "packages/nexus-sentiment[dev]"
+        run: uv sync --locked --all-packages --extra dev --no-default-groups
       - name: Run integration tests
-        run: pytest packages/nexus-ingestion/tests/integration packages/nexus-sentiment/tests/integration -q
+        run: uv run --no-sync pytest packages/nexus-ingestion/tests/integration packages/nexus-sentiment/tests/integration -q
 
-  # Scans all installed dependencies (including transitives) for known CVEs.
+  # Audits exactly the versions pinned in uv.lock (including transitives, the dev tooling and
+  # the [finbert] extra, so torch/transformers — a large CVE surface — are not skipped).
   # Separate job so a vulnerability finding is clearly distinguishable from a test failure.
   pip-audit:
     name: Dependency vulnerability scan
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.0
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.0.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: "0.14.0"
           python-version: "3.12"
-          cache: pip
-      - name: Install packages and pip-audit
-        run: |
-          # setup-python ships pip 26.0.1, which has CVE-2026-3219 and CVE-2026-6357.
-          # Both are fixed in pip 26.1.
-          python -m pip install --upgrade "pip>=26.1"
-          # [finbert] is included so torch/transformers — a large CVE surface — are audited
-          # alongside the runtime deps, not silently skipped.
-          pip install -e "packages/nexus-common[dev]" -e "packages/nexus-ingestion[dev]" -e "packages/nexus-sentiment[dev,finbert]"
-          pip install pip-audit
+      - name: Export locked dependencies
+        run: uv export --locked --all-packages --all-extras --all-groups --no-emit-workspace --output-file requirements.lock.txt
       - name: Audit dependencies
-        run: pip-audit
+        run: uv run --locked --only-group dev pip-audit --requirement requirements.lock.txt --no-deps --disable-pip
 
   # Builds each service image and scans it for OS- and library-level CVEs (base image,
   # apt packages, site-packages). Findings upload to the Security tab as code-scanning
