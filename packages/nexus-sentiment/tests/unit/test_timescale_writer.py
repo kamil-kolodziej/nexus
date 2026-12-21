@@ -1,14 +1,13 @@
-"""Unit tests for TimescaleWriter (batching + retries + persistence-error alert)."""
+"""Unit tests for the sentiment TimescaleWriter (what is specific to sentiment_scores)."""
 
 from __future__ import annotations
 
-import asyncio
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
-from nexus_common.schemas.enums import EventType, Severity
+from nexus_common.persistence.batch_writer import BatchWriter
+from nexus_common.schemas.enums import EventType
 from nexus_common.schemas.market_event import MarketEvent, SentimentScore
-from nexus_sentiment.persistence import timescale_writer as tw_module
 from nexus_sentiment.persistence.timescale_writer import TimescaleWriter
 
 
@@ -56,20 +55,10 @@ def _make_pool(copy_mock: AsyncMock) -> MagicMock:
     return pool
 
 
-class TestEnqueue:
-    async def test_enqueue_success(self):
-        writer = TimescaleWriter(dsn="postgresql://x", queue_maxsize=10)
-        assert writer.enqueue(_score_event()) is True
-        assert writer._queue.qsize() == 1
+class TestTimescaleWriter:
+    async def test_is_a_batch_writer(self):
+        assert issubclass(TimescaleWriter, BatchWriter)
 
-    async def test_enqueue_full_returns_false(self):
-        writer = TimescaleWriter(dsn="postgresql://x", queue_maxsize=1)
-        assert writer.enqueue(_score_event()) is True
-        assert writer.enqueue(_score_event()) is False
-        assert writer._queue.qsize() == 1
-
-
-class TestWriteBatch:
     async def test_writes_records_with_correct_columns(self):
         copy = AsyncMock()
         pool = _make_pool(copy)
@@ -128,245 +117,39 @@ class TestWriteBatch:
 
         copy.assert_not_awaited()
 
-    async def test_empty_batch_is_noop(self):
-        writer = TimescaleWriter(dsn="postgresql://x")
-        writer._pool = _make_pool(AsyncMock())
-        await writer._write_batch([])
-        writer._pool.acquire.assert_not_called()
-
-    async def test_no_pool_is_noop(self):
-        writer = TimescaleWriter(dsn="postgresql://x")
-        writer._pool = None
-        # Should not raise.
-        await writer._write_batch([_score_event()])
-
-    async def test_retry_then_success(self, monkeypatch):
-        sleeps: list[float] = []
-
-        async def fake_sleep(n: float) -> None:
-            sleeps.append(n)
-
-        monkeypatch.setattr(tw_module.asyncio, "sleep", fake_sleep)
-
-        copy = AsyncMock(side_effect=[ConnectionError("boom"), None])
-        pool = _make_pool(copy)
-        writer = TimescaleWriter(dsn="postgresql://x")
-        writer._pool = pool
-
-        await writer._write_batch([_score_event()])
-
-        assert copy.await_count == 2
-        # First retry uses delay 2**1 = 2 seconds.
-        assert sleeps == [2]
-
-    async def test_exhausts_retries_emits_persistence_error_alert(self, monkeypatch):
-        async def fake_sleep(_n: float) -> None:
-            return
-
-        monkeypatch.setattr(tw_module.asyncio, "sleep", fake_sleep)
-
-        copy = AsyncMock(side_effect=ConnectionError("permanent"))
-        pool = _make_pool(copy)
-
+    async def test_alert_adapter_id_is_nexus_sentiment(self):
         captured: list = []
+        writer = TimescaleWriter(dsn="postgresql://x", health_callback=captured.append)
 
-        async def health_cb(alert) -> None:
-            captured.append(alert)
+        await writer._emit_persistence_error(queue_depth=1, error_msg="boom")
 
-        writer = TimescaleWriter(dsn="postgresql://x", health_callback=health_cb)
-        writer._pool = pool
+        assert captured[0].adapter_id == "nexus-sentiment"
 
-        await writer._write_batch([_score_event(), _score_event()])
-
-        # 1 initial + 3 retries = 4 attempts.
-        assert copy.await_count == 4
-        assert len(captured) == 1
-        alert = captured[0]
-        assert alert.alert_type == "PERSISTENCE_ERROR"
-        assert alert.adapter_id == "nexus-sentiment"
-        assert alert.severity == Severity.MEDIUM
-        assert "permanent" in alert.message
-        assert "Queue depth: 2" in alert.message
-
-
-class TestEmitPersistenceError:
-    async def test_no_callback_short_circuits(self):
-        writer = TimescaleWriter(dsn="postgresql://x")
-        # Should not raise.
-        await writer._emit_persistence_error(queue_depth=0, error_msg="x")
-
-    async def test_sync_callback_invoked(self):
-        captured: list = []
-
-        def sync_cb(alert) -> None:
-            captured.append(alert)
-
-        writer = TimescaleWriter(dsn="postgresql://x", health_callback=sync_cb)
-        await writer._emit_persistence_error(queue_depth=5, error_msg="boom")
-        assert len(captured) == 1
-        assert captured[0].alert_type == "PERSISTENCE_ERROR"
-
-    async def test_async_callback_awaited(self):
-        captured: list = []
-
-        async def async_cb(alert) -> None:
-            captured.append(alert)
-
-        writer = TimescaleWriter(dsn="postgresql://x", health_callback=async_cb)
-        await writer._emit_persistence_error(queue_depth=5, error_msg="boom")
-        assert len(captured) == 1
-
-
-class TestStartStop:
-    async def test_start_creates_pool_and_writer_task(self, monkeypatch):
-        copy = AsyncMock()
-        pool = _make_pool(copy)
-        create_pool = AsyncMock(return_value=pool)
-        monkeypatch.setattr(tw_module.asyncpg, "create_pool", create_pool)
-
+    async def test_task_name(self, monkeypatch):
+        pool = _make_pool(AsyncMock())
+        monkeypatch.setattr("asyncpg.create_pool", AsyncMock(return_value=pool))
         writer = TimescaleWriter(dsn="postgresql://x", flush_interval=10.0)
+
         await writer.start()
         try:
-            create_pool.assert_awaited_once_with("postgresql://x", min_size=2, max_size=5)
-            assert writer._pool is pool
-            assert writer._running is True
             assert writer._task is not None
+            assert writer._task.get_name() == "sentiment-timescale-writer"
         finally:
-            writer._running = False
-            assert writer._task is not None
-            writer._task.cancel()
-            try:
-                await writer._task
-            except asyncio.CancelledError:
-                pass
+            await writer.stop()
 
-    async def test_stop_cancels_task_flushes_and_closes_pool(self, monkeypatch):
-        copy = AsyncMock()
-        pool = _make_pool(copy)
-        create_pool = AsyncMock(return_value=pool)
-        monkeypatch.setattr(tw_module.asyncpg, "create_pool", create_pool)
+    async def test_constructor_forwards_options(self):
+        def callback(_alert) -> None:
+            return None
 
-        writer = TimescaleWriter(dsn="postgresql://x", flush_interval=10.0)
-        await writer.start()
-        writer.enqueue(_score_event())
+        writer = TimescaleWriter(
+            dsn="postgresql://x",
+            batch_size=7,
+            flush_interval=1.5,
+            queue_maxsize=11,
+            health_callback=callback,
+        )
 
-        await writer.stop()
-
-        assert writer._running is False
-        pool.close.assert_awaited_once()
-        # The remaining enqueued event must have been written by either the
-        # writer-loop or the post-cancel _flush_batch.
-        assert copy.await_count >= 1
-
-
-class TestWriterLoop:
-    async def test_loop_flushes_when_batch_size_hit(self):
-        copy = AsyncMock()
-        pool = _make_pool(copy)
-        writer = TimescaleWriter(dsn="postgresql://x", batch_size=2, flush_interval=10.0)
-        writer._pool = pool
-        writer._running = True
-
-        writer.enqueue(_score_event())
-        writer.enqueue(_score_event())
-
-        loop_task = asyncio.create_task(writer._writer_loop())
-        await asyncio.sleep(0.05)
-        writer._running = False
-        loop_task.cancel()
-        try:
-            await loop_task
-        except asyncio.CancelledError:
-            pass
-
-        copy.assert_awaited()
-        records = copy.await_args.kwargs["records"]
-        assert len(records) == 2
-
-    async def test_loop_flushes_on_timeout(self):
-        copy = AsyncMock()
-        pool = _make_pool(copy)
-        writer = TimescaleWriter(dsn="postgresql://x", batch_size=100, flush_interval=0.02)
-        writer._pool = pool
-        writer._running = True
-
-        writer.enqueue(_score_event())
-
-        loop_task = asyncio.create_task(writer._writer_loop())
-        await asyncio.sleep(0.1)
-        writer._running = False
-        loop_task.cancel()
-        try:
-            await loop_task
-        except asyncio.CancelledError:
-            pass
-
-        copy.assert_awaited()
-        records = copy.await_args.kwargs["records"]
-        assert len(records) == 1
-
-    async def test_loop_recovers_from_unexpected_error(self, monkeypatch):
-        # Force the inner await asyncio.wait_for() to raise something other than
-        # TimeoutError / CancelledError so the broad except path fires.
-        original_wait_for = asyncio.wait_for
-        original_sleep = asyncio.sleep
-        crashes = {"count": 0}
-
-        async def flaky_wait_for(coro, timeout):
-            crashes["count"] += 1
-            if crashes["count"] == 1:
-                # Discard the coroutine to avoid a 'never awaited' warning.
-                coro.close()
-                raise RuntimeError("synthetic")
-            return await original_wait_for(coro, timeout)
-
-        sleeps: list[float] = []
-
-        async def fake_sleep(n: float) -> None:
-            sleeps.append(n)
-            await original_sleep(0)
-
-        monkeypatch.setattr(tw_module.asyncio, "wait_for", flaky_wait_for)
-        monkeypatch.setattr(tw_module.asyncio, "sleep", fake_sleep)
-
-        writer = TimescaleWriter(dsn="postgresql://x", flush_interval=0.01)
-        writer._pool = _make_pool(AsyncMock())
-        writer._running = True
-
-        task = asyncio.create_task(writer._writer_loop())
-        # Use the un-patched sleep so we actually yield real time.
-        await original_sleep(0.05)
-        writer._running = False
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-
-        assert crashes["count"] >= 1
-        assert 1 in sleeps  # error-path sleep is 1s
-
-
-class TestFlushBatch:
-    async def test_flush_drains_remaining_queue(self):
-        copy = AsyncMock()
-        pool = _make_pool(copy)
-        writer = TimescaleWriter(dsn="postgresql://x")
-        writer._pool = pool
-        writer.enqueue(_score_event())
-        writer.enqueue(_score_event())
-
-        await writer._flush_batch()
-
-        copy.assert_awaited_once()
-        records = copy.await_args.kwargs["records"]
-        assert len(records) == 2
-        assert writer._queue.empty()
-
-    async def test_flush_empty_queue_noop(self):
-        copy = AsyncMock()
-        pool = _make_pool(copy)
-        writer = TimescaleWriter(dsn="postgresql://x")
-        writer._pool = pool
-        await writer._flush_batch()
-        copy.assert_not_awaited()
+        assert writer._batch_size == 7
+        assert writer._flush_interval == 1.5
+        assert writer._queue.maxsize == 11
+        assert writer._health_callback is callback

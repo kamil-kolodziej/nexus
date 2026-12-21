@@ -8,7 +8,7 @@ Python monorepo for an automated trading platform. Three packages exist:
 
 | Package | Contents |
 |---|---|
-| `packages/nexus-common` | Pydantic schemas (`MarketEvent` + payload models, `HealthAlert`, enums), `configure_logging`, `create_redis_client` |
+| `packages/nexus-common` | Pydantic schemas (`MarketEvent` + payload models, `HealthAlert`, enums), `configure_logging`, `create_redis_client`, `BatchWriter` (`nexus_common.persistence`, optional extra `service`) |
 | `packages/nexus-ingestion` | Service: ccxt.pro exchange adapter + RSS news adapter → Redis Streams and TimescaleDB; `/health` on :8080 |
 | `packages/nexus-sentiment` | Service: scores news from Redis with VADER or FinBERT, fans out one score per matched asset; `/health` on :8081 |
 
@@ -91,8 +91,9 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   buffers in a bounded deque on failure (oldest dropped) and drains it in order via a pipeline on the next successful
   publish. `HealthPublisher` never buffers. `nexus-sentiment` XACKs only after every fan-out publish succeeds; a
   message whose inference failed stays pending until the `XAUTOCLAIM` sweep ACKs it as `DEAD_LETTER_CLAIMED` (no re-score).
-- **TimescaleDB**: writers batch through a bounded `asyncio.Queue` into `copy_records_to_table`; a batch is retried
-  3 times, then dropped with a `PERSISTENCE_ERROR` alert.
+- **TimescaleDB**: the writer is `nexus_common.persistence.batch_writer.BatchWriter`; each service passes table,
+  columns and a `to_record` function through its `TimescaleWriter` subclass. It batches through a bounded
+  `asyncio.Queue` into `copy_records_to_table`; a batch is retried 3 times, then dropped with a `PERSISTENCE_ERROR` alert.
 - **Logging**: structlog only, `structlog.get_logger()` at module level or `.bind(adapter_id=...)` per object.
   Snake_case event name plus keyword args, no format strings: `logger.warning("redis_publish_failed", error=str(exc))`.
   Only `main.py` calls `configure_logging(env=config.log_env)`, right after loading config; stdlib loggers
@@ -123,7 +124,8 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
 - `init.sql` runs only on an empty TimescaleDB volume. Integration tests create their schema inline; change both.
 - Both services share the `NEXUS_` prefix and field names (`health_port`, `redis_url`, `batch_size`, `log_env`, ...);
   an exported variable affects both when run from one shell.
-- Publishers, `HealthEndpoint` and `TimescaleWriter` are separate copies in each service package; fix both.
+- Publishers and `HealthEndpoint` are separate copies in each service package; fix both. The TimescaleDB writer exists
+  once, in `nexus-common`.
 - `redis` is held below 8 in `nexus-common` and `nexus-sentiment`: redis-py 8 sets a default 5 s socket timeout that
   interrupts blocking stream reads. Do not lift the cap without testing the sentiment consumer.
 - CI's ruff and mypy are the versions pinned in `.pre-commit-config.yaml`; newer local versions report extra
