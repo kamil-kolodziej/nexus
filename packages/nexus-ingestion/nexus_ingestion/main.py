@@ -35,7 +35,7 @@ async def run() -> None:
     service = IngestionService(config)
 
     # Create Redis connection
-    redis = await create_redis_client(config.redis_url)
+    redis = await create_redis_client(config.redis_url, socket_timeout=5.0, max_retries=1)
 
     # Create publishers
     market_publisher = RedisPublisher(
