@@ -226,6 +226,31 @@ class TestRSSNormalization:
         assert adapter._normalize_entry(_make_rss_entry(link=link)) is None
         assert adapter._malformed_count == 1
 
+    @pytest.mark.parametrize(
+        ("markup", "expected"),
+        [
+            ("<table><tr><th>Bitcoin</th><th>Ethereum</th></tr></table>", "Bitcoin Ethereum"),
+            ("Price<img src=x>Bitcoin", "Price Bitcoin"),
+            ("Apple<hr>Ethereum", "Apple Ethereum"),
+            ("<section>Apple</section><article>Ethereum</article>", "Apple Ethereum"),
+            ("<dl><dt>Apple</dt><dd>Ethereum</dd></dl>", "Apple Ethereum"),
+            ("<figure>Apple<figcaption>Ethereum</figcaption></figure>", "Apple Ethereum"),
+            ("<pre>Apple</pre><header>Ethereum</header><footer>Oil</footer>", "Apple Ethereum Oil"),
+            (
+                "Bit<b>coin</b> <em>rises</em> <a href='x'>fast</a><span>er</span>",
+                "Bitcoin rises faster",
+            ),
+        ],
+    )
+    def test_elements_do_not_glue_words_together(
+        self, adapter: NewsAdapter, markup: str, expected: str
+    ) -> None:
+        entry = _make_rss_entry()
+        entry.summary = markup
+        event = adapter._normalize_entry(entry)
+        assert event is not None
+        assert event.payload["body_summary"] == expected
+
     def test_script_and_style_content_dropped(self, adapter: NewsAdapter) -> None:
         entry = _make_rss_entry()
         entry.summary = "Before<script>alert(1)</script><style>p{}</style> after"
@@ -301,6 +326,52 @@ class TestDedup:
 
         assert [e.payload["headline"] for e in events] == ["Good"]
         assert adapter._malformed_count == 1
+
+    @pytest.mark.asyncio
+    async def test_bad_link_counted_once_across_polls(self, adapter: NewsAdapter) -> None:
+        feed = MagicMock()
+        feed.entries = [
+            _make_rss_entry(title="Bad", link="feed:abc"),
+            _make_rss_entry(title="Empty", link=""),
+        ]
+        adapter._session = _make_rss_session()
+
+        with patch("nexus_ingestion.adapters.news_adapter.feedparser.parse", return_value=feed):
+            await adapter._poll_rss()
+            await adapter._poll_rss()
+            await adapter._poll_rss()
+
+        # The entry without a link has nothing to remember it by, so it is counted every poll.
+        assert adapter._malformed_count == 1 + 3
+
+    @pytest.mark.asyncio
+    async def test_bad_link_with_entry_id_counted_once(self, adapter: NewsAdapter) -> None:
+        entry = _make_rss_entry(link="")
+        entry.id = "guid-1"
+        feed = MagicMock()
+        feed.entries = [entry]
+        adapter._session = _make_rss_session()
+
+        with patch("nexus_ingestion.adapters.news_adapter.feedparser.parse", return_value=feed):
+            await adapter._poll_rss()
+            await adapter._poll_rss()
+
+        assert adapter._malformed_count == 1
+
+    @pytest.mark.asyncio
+    async def test_rejected_link_does_not_block_a_valid_url(
+        self, adapter: NewsAdapter, events: list
+    ) -> None:
+        feed = MagicMock()
+        feed.entries = [_make_rss_entry(title="Bad", link="feed:abc")]
+        adapter._session = _make_rss_session()
+        with patch("nexus_ingestion.adapters.news_adapter.feedparser.parse", return_value=feed):
+            await adapter._poll_rss()
+        feed.entries = [_make_rss_entry(title="Good", link="https://example.com/good")]
+        with patch("nexus_ingestion.adapters.news_adapter.feedparser.parse", return_value=feed):
+            await adapter._poll_rss()
+
+        assert [e.payload["headline"] for e in events] == ["Good"]
 
     @pytest.mark.asyncio
     async def test_lru_eviction_allows_reemit_after_cap(

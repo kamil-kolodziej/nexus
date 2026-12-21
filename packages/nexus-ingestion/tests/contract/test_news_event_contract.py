@@ -67,3 +67,12 @@ def test_normalised_entries_validate_as_news_article(event: MarketEvent) -> None
     assert isinstance(article, NewsArticle)
     assert "\\u0000" not in json.dumps(restored.payload)
     assert len(article.headline) <= 500
+
+
+def test_markup_in_summary_leaves_only_the_text() -> None:
+    summaries = {
+        event.payload["headline"]: event.payload["body_summary"] for _, event in _PUBLISHED
+    }
+
+    assert summaries["Apple unveils new phone"] == "Read more & more"
+    assert summaries["Fed holds rates"] == "Oil prices fall"

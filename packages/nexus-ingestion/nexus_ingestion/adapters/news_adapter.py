@@ -27,24 +27,10 @@ _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _WHITESPACE_RE = re.compile(r"\s+")
 _MAX_HEADLINE_CHARS = 500
 _MAX_SUMMARY_CHARS = 1000  # the NewsArticle limit
+# Elements that separate words; inline formatting (b, i, em, strong, a, span) adds no separator.
 _BLOCK_TAGS = frozenset(
-    {
-        "p",
-        "br",
-        "div",
-        "li",
-        "ul",
-        "ol",
-        "tr",
-        "td",
-        "blockquote",
-        "h1",
-        "h2",
-        "h3",
-        "h4",
-        "h5",
-        "h6",
-    }
+    "p br div li ul ol tr td th table thead tbody tfoot caption blockquote hr img pre "
+    "section article header footer figure figcaption dl dt dd h1 h2 h3 h4 h5 h6".split()
 )
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]")
 _CONTROL_OR_SPACE_RE = re.compile(r"[\s\x00-\x1f\x7f]")
@@ -257,18 +243,41 @@ class NewsAdapter(BaseAdapter):
         for entry in feed.entries:
             url = self._resolve_link(entry)
             if url is None:
-                self.record_malformed()
-                self._logger.debug("rss_entry_bad_link", source_name=self._source_name)
+                self._reject_entry(entry)
                 continue
             if url in self._seen_urls:
                 continue
 
-            self._seen_urls[url] = None
-            if len(self._seen_urls) > self._seen_urls_max:
-                self._seen_urls.popitem(last=False)
+            self._remember(url)
             event = self._normalize_entry(entry, url)
             if event:
                 await self._emit_event(event)
+
+    def _remember(self, key: str) -> None:
+        """Add a key to the bounded dedup store, evicting the oldest one past the cap."""
+        self._seen_urls[key] = None
+        if len(self._seen_urls) > self._seen_urls_max:
+            self._seen_urls.popitem(last=False)
+
+    def _reject_entry(self, entry: Any) -> None:
+        """Count an entry without a usable link once, however many polls it stays in the feed."""
+        key = self._rejected_key(entry)
+        if key is not None:
+            if key in self._seen_urls:
+                return
+            self._remember(key)
+        self.record_malformed()
+        self._logger.debug("rss_entry_bad_link", source_name=self._source_name)
+
+    @staticmethod
+    def _rejected_key(entry: Any) -> str | None:
+        """Dedup key for an entry that has no usable link; it never starts with http(s)://."""
+        link = getattr(entry, "link", "")
+        entry_id = getattr(entry, "id", "")
+        for value in (link, entry_id):
+            if isinstance(value, str) and value.strip():
+                return f"rejected:{value.strip()}"
+        return None
 
     def _resolve_link(self, entry: Any) -> str | None:
         """Return the entry link as an absolute http(s) URL, or `None` if it is unusable."""
