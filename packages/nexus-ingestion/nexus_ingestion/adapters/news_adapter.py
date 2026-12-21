@@ -9,7 +9,9 @@ from calendar import timegm
 from collections import OrderedDict
 from collections.abc import Callable
 from datetime import UTC, datetime
+from html.parser import HTMLParser
 from typing import Any
+from urllib.parse import urljoin, urlsplit
 
 import aiohttp
 import feedparser
@@ -23,6 +25,30 @@ from nexus_ingestion.config import NewsSourceType
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _WHITESPACE_RE = re.compile(r"\s+")
+_MAX_HEADLINE_CHARS = 500
+_MAX_SUMMARY_CHARS = 1000  # the NewsArticle limit
+_BLOCK_TAGS = frozenset(
+    {
+        "p",
+        "br",
+        "div",
+        "li",
+        "ul",
+        "ol",
+        "tr",
+        "td",
+        "blockquote",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+    }
+)
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]")
+_CONTROL_OR_SPACE_RE = re.compile(r"[\s\x00-\x1f\x7f]")
+_SKIPPED_TAGS = frozenset({"script", "style"})
 _CHAR_REF_RE = re.compile(rb"&#(?:[xX]([0-9A-Fa-f]{1,8})|([0-9]{1,10}));")
 _DEFAULT_MAX_FEED_BYTES = 5 * 1024 * 1024
 _READ_CHUNK_BYTES = 64 * 1024
@@ -64,6 +90,46 @@ def _strip_invalid_char_refs(raw: bytes) -> bytes:
         return m.group(0) if _xml_char_ok(cp) else b""
 
     return _CHAR_REF_RE.sub(repl, raw)
+
+
+class _TextExtractor(HTMLParser):
+    """Collect the text of an HTML fragment: no tags, decoded entities, no script or style."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self._skip = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in _SKIPPED_TAGS:
+            self._skip += 1
+        if tag in _BLOCK_TAGS:
+            self.parts.append(" ")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in _SKIPPED_TAGS and self._skip:
+            self._skip -= 1
+        if tag in _BLOCK_TAGS:
+            self.parts.append(" ")
+
+    def handle_data(self, data: str) -> None:
+        if not self._skip:
+            self.parts.append(data)
+
+
+def _clean_text(value: str | None, max_chars: int) -> str:
+    """Strip markup, decode entities once, drop control characters, collapse spaces, truncate."""
+    if not value:
+        return ""
+    extractor = _TextExtractor()
+    try:
+        extractor.feed(value)
+        extractor.close()
+        text = "".join(extractor.parts)
+    except Exception:
+        text = _HTML_TAG_RE.sub(" ", value)
+    text = _CONTROL_RE.sub("", text)
+    return _WHITESPACE_RE.sub(" ", text).strip()[:max_chars]
 
 
 class NewsAdapter(BaseAdapter):
@@ -189,38 +255,56 @@ class NewsAdapter(BaseAdapter):
         await self._emit_source_recovered_alert()
 
         for entry in feed.entries:
-            url = getattr(entry, "link", "")
-            if not url or url in self._seen_urls:
+            url = self._resolve_link(entry)
+            if url is None:
+                self.record_malformed()
+                self._logger.debug("rss_entry_bad_link", source_name=self._source_name)
+                continue
+            if url in self._seen_urls:
                 continue
 
             self._seen_urls[url] = None
             if len(self._seen_urls) > self._seen_urls_max:
                 self._seen_urls.popitem(last=False)
-            event = self._normalize_entry(entry)
+            event = self._normalize_entry(entry, url)
             if event:
                 await self._emit_event(event)
 
-    def _normalize_entry(self, entry: Any) -> MarketEvent | None:
-        """Normalize a feedparser entry to a MarketEvent."""
+    def _resolve_link(self, entry: Any) -> str | None:
+        """Return the entry link as an absolute http(s) URL, or `None` if it is unusable."""
+        link = (getattr(entry, "link", "") or "").strip()
+        # urljoin silently drops tabs and newlines, so the raw link is checked as well.
+        if not link or _CONTROL_OR_SPACE_RE.search(link):
+            return None
         try:
-            headline = getattr(entry, "title", "")
+            url = urljoin(self._source_url, link)
+            parts = urlsplit(url)
+        except ValueError:
+            return None
+        if parts.scheme not in ("http", "https") or not parts.netloc:
+            return None
+        return None if _CONTROL_OR_SPACE_RE.search(url) else url
+
+    def _normalize_entry(self, entry: Any, url: str | None = None) -> MarketEvent | None:
+        """Normalize a feedparser entry to a MarketEvent.
+
+        `url` is the already resolved link; it is resolved here when not given.
+        """
+        try:
+            headline = _clean_text(getattr(entry, "title", ""), _MAX_HEADLINE_CHARS)
             if not headline:
                 self.record_malformed()
                 return None
 
-            summary = getattr(entry, "summary", "") or ""
+            summary = _clean_text(getattr(entry, "summary", ""), _MAX_SUMMARY_CHARS)
             if not summary:
                 content_list = getattr(entry, "content", None)
                 if content_list:
-                    raw = content_list[0].get("value", "") or ""
-                    if raw and "<" in raw:
-                        raw = _WHITESPACE_RE.sub(" ", _HTML_TAG_RE.sub(" ", raw)).strip()
-                    summary = raw
-            if len(summary) > 1000:
-                summary = summary[:1000]
+                    summary = _clean_text(content_list[0].get("value", ""), _MAX_SUMMARY_CHARS)
 
-            url = getattr(entry, "link", "")
-            if not url:
+            if url is None:
+                url = self._resolve_link(entry)
+            if url is None:
                 self.record_malformed()
                 return None
 

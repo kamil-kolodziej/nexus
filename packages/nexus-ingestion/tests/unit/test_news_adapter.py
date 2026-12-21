@@ -5,6 +5,7 @@ Tests RSS normalization, HTTP failure handling, dedup, and NEWS_SOURCE_DOWN aler
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
@@ -95,6 +96,143 @@ class TestRSSNormalization:
         event = adapter._normalize_entry(entry)
         assert event is None
 
+    def test_summary_html_stripped(self, adapter: NewsAdapter) -> None:
+        entry = _make_rss_entry()
+        entry.summary = '<p>Bitcoin <img src="http://t/p.png" /><b>surges</b> &amp; more</p>'
+        event = adapter._normalize_entry(entry)
+        assert event is not None
+        assert event.payload["body_summary"] == "Bitcoin surges & more"
+
+    def test_entities_unescaped_once(self, adapter: NewsAdapter) -> None:
+        entry = _make_rss_entry()
+        entry.summary = "<p>a &amp; b</p>"
+        entry.title = "Tom &amp;amp; Jerry"
+        event = adapter._normalize_entry(entry)
+        assert event is not None
+        assert event.payload["body_summary"] == "a & b"
+        assert event.payload["headline"] == "Tom &amp; Jerry"
+
+    def test_truncated_after_stripping(self, adapter: NewsAdapter) -> None:
+        entry = _make_rss_entry()
+        entry.summary = '<span class="x"></span>' * 100 + "The actual text"
+        assert len(entry.summary) > 1500
+        event = adapter._normalize_entry(entry)
+        assert event is not None
+        assert event.payload["body_summary"] == "The actual text"
+
+    def test_markup_does_not_create_asset_words(self, adapter: NewsAdapter) -> None:
+        entry = _make_rss_entry(title="Apple unveils new phone")
+        entry.summary = '<p>Read <a href="https://news.example/tag/bitcoin">more</a></p>'
+        event = adapter._normalize_entry(entry)
+        assert event is not None
+        assert "bitcoin" not in event.payload["body_summary"].lower()
+        assert event.payload["body_summary"] == "Read more"
+
+    def test_html_in_headline_stripped(self, adapter: NewsAdapter) -> None:
+        entry = _make_rss_entry(title="<b>Fed</b> holds <i>rates</i>")
+        event = adapter._normalize_entry(entry)
+        assert event is not None
+        assert event.payload["headline"] == "Fed holds rates"
+
+    def test_less_than_sign_in_text_kept(self, adapter: NewsAdapter) -> None:
+        entry = _make_rss_entry(title="a < b and c > d")
+        entry.summary = "a < b and c > d"
+        event = adapter._normalize_entry(entry)
+        assert event is not None
+        assert event.payload["headline"] == "a < b and c > d"
+        assert event.payload["body_summary"] == "a < b and c > d"
+
+    def test_nul_and_control_characters_removed(self, adapter: NewsAdapter) -> None:
+        entry = _make_rss_entry(title="A\x00B\x01 head\x7fline")
+        entry.summary = "x\x00y\x1fz"
+        event = adapter._normalize_entry(entry)
+        assert event is not None
+        assert event.payload["headline"] == "AB headline"
+        assert event.payload["body_summary"] == "xyz"
+        assert "\\u0000" not in json.dumps(event.payload)
+
+    def test_control_characters_removed_from_content_fallback(self, adapter: NewsAdapter) -> None:
+        entry = _make_rss_entry()
+        entry.summary = ""
+        entry.content = [{"value": "<p>Body\x00 text</p>", "type": "text/html"}]
+        event = adapter._normalize_entry(entry)
+        assert event is not None
+        assert event.payload["body_summary"] == "Body text"
+
+    def test_tab_newline_and_carriage_return_become_single_spaces(
+        self, adapter: NewsAdapter
+    ) -> None:
+        entry = _make_rss_entry(title="one\ttwo\r\n\nthree")
+        event = adapter._normalize_entry(entry)
+        assert event is not None
+        assert event.payload["headline"] == "one two three"
+
+    def test_lone_surrogate_removed(self, adapter: NewsAdapter) -> None:
+        entry = _make_rss_entry(title="A\ud800B")
+        entry.summary = "x\udfffy"
+        event = adapter._normalize_entry(entry)
+        assert event is not None
+        assert event.payload["headline"] == "AB"
+        assert event.payload["body_summary"] == "xy"
+        json.dumps(event.payload, ensure_ascii=False).encode("utf-8")
+
+    def test_empty_after_cleaning_is_malformed(self, adapter: NewsAdapter) -> None:
+        for title in ("\x00\x01", "<img src='x'/>", "  \t\n "):
+            assert adapter._normalize_entry(_make_rss_entry(title=title)) is None
+        assert adapter._malformed_count == 3
+
+    def test_headline_truncated_to_500(self, adapter: NewsAdapter) -> None:
+        entry = _make_rss_entry(title="W " * 40000)
+        event = adapter._normalize_entry(entry)
+        assert event is not None
+        assert len(event.payload["headline"]) <= 500
+
+    @pytest.mark.parametrize(
+        ("link", "expected"),
+        [
+            ("/news/1", "https://example.com/news/1"),
+            ("//cdn.example/2", "https://cdn.example/2"),
+            ("  https://example.com/x  ", "https://example.com/x"),
+            ("http://other.example/a?b=1#c", "http://other.example/a?b=1#c"),
+        ],
+    )
+    def test_link_resolved_with_source_url(
+        self, adapter: NewsAdapter, link: str, expected: str
+    ) -> None:
+        event = adapter._normalize_entry(_make_rss_entry(link=link))
+        assert event is not None
+        assert event.payload["url"] == expected
+
+    @pytest.mark.parametrize(
+        "link",
+        ["feed:abc", "ftp://example.com/a", "javascript:alert(1)", "mailto:a@example.com"],
+    )
+    def test_non_http_link_is_malformed(self, adapter: NewsAdapter, link: str) -> None:
+        assert adapter._normalize_entry(_make_rss_entry(link=link)) is None
+        assert adapter._malformed_count == 1
+
+    @pytest.mark.parametrize(
+        "link",
+        [
+            "https://example.com/a b",
+            "https://example.com/a\x00b",
+            "https://example.com/a\nb",
+            "/a\tb",
+        ],
+    )
+    def test_link_with_space_or_control_character_is_malformed(
+        self, adapter: NewsAdapter, link: str
+    ) -> None:
+        assert adapter._normalize_entry(_make_rss_entry(link=link)) is None
+        assert adapter._malformed_count == 1
+
+    def test_script_and_style_content_dropped(self, adapter: NewsAdapter) -> None:
+        entry = _make_rss_entry()
+        entry.summary = "Before<script>alert(1)</script><style>p{}</style> after"
+        event = adapter._normalize_entry(entry)
+        assert event is not None
+        assert event.payload["body_summary"] == "Before after"
+
 
 def _make_rss_session(
     status: int = 200,
@@ -132,6 +270,37 @@ class TestDedup:
             await adapter._poll_rss()
 
         assert len(events) == 1  # second poll must not re-emit the same URL
+
+    @pytest.mark.asyncio
+    async def test_dedup_uses_resolved_url(self, adapter: NewsAdapter, events: list) -> None:
+        feed = MagicMock()
+        feed.entries = [
+            _make_rss_entry(title="Relative", link="/a"),
+            _make_rss_entry(title="Absolute", link="https://example.com/a"),
+        ]
+        adapter._session = _make_rss_session()
+
+        with patch("nexus_ingestion.adapters.news_adapter.feedparser.parse", return_value=feed):
+            await adapter._poll_rss()
+
+        assert [e.payload["url"] for e in events] == ["https://example.com/a"]
+
+    @pytest.mark.asyncio
+    async def test_bad_link_is_malformed_and_does_not_stop_the_poll(
+        self, adapter: NewsAdapter, events: list
+    ) -> None:
+        feed = MagicMock()
+        feed.entries = [
+            _make_rss_entry(title="Bad", link="feed:abc"),
+            _make_rss_entry(title="Good", link="https://example.com/good"),
+        ]
+        adapter._session = _make_rss_session()
+
+        with patch("nexus_ingestion.adapters.news_adapter.feedparser.parse", return_value=feed):
+            await adapter._poll_rss()
+
+        assert [e.payload["headline"] for e in events] == ["Good"]
+        assert adapter._malformed_count == 1
 
     @pytest.mark.asyncio
     async def test_lru_eviction_allows_reemit_after_cap(
