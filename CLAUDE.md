@@ -91,6 +91,11 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   buffers in a bounded deque on failure (oldest dropped) and drains it in order via a pipeline on the next successful
   publish. `HealthPublisher` never buffers. `nexus-sentiment` XACKs only after every fan-out publish succeeds; a
   message whose inference failed stays pending until the `XAUTOCLAIM` sweep ACKs it as `DEAD_LETTER_CLAIMED` (no re-score).
+  `create_redis_client` always sets explicit socket timeouts (the redis-py default differs between 7 and 8) and uses the
+  asyncio `Retry` class, so a command may be retried after the server executed it: publishes are at-least-once and a
+  timed-out or retried `XADD` may leave a duplicate entry. Ingestion uses a 5 s timeout and one retry. Sentiment derives
+  `socket_timeout` from `block_timeout` (`block_timeout / 1000 + 5` s; `block_timeout` must be > 0) so a blocking
+  `XREADGROUP` never outlasts the socket timeout.
 - **TimescaleDB**: the writer is `nexus_common.persistence.batch_writer.BatchWriter`; each service passes table,
   columns and a `to_record` function through its `TimescaleWriter` subclass. It batches through a bounded
   `asyncio.Queue` into `copy_records_to_table`; a batch is retried 3 times, then dropped with a `PERSISTENCE_ERROR` alert.
@@ -126,8 +131,6 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   an exported variable affects both when run from one shell.
 - Publishers and `HealthEndpoint` are separate copies in each service package; fix both. The TimescaleDB writer exists
   once, in `nexus-common`.
-- `redis` is held below 8 in `nexus-common` and `nexus-sentiment`: redis-py 8 sets a default 5 s socket timeout that
-  interrupts blocking stream reads. Do not lift the cap without testing the sentiment consumer.
 - CI's ruff and mypy are the versions pinned in `.pre-commit-config.yaml`; newer local versions report extra
   findings. mypy (strict) checks `packages/*/nexus_*` only, not tests.
 
