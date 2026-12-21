@@ -115,7 +115,7 @@ class NewsArticle(BaseModel):
         if not _URL_RE.fullmatch(v):
             msg = (
                 "url must be http:// or https:// without whitespace or control characters, "
-                f"got '{v}'"
+                f"got {v[:200]!r}"
             )
             raise ValueError(msg)
         return v

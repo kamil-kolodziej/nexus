@@ -318,6 +318,13 @@ class TestNewsArticleProperties:
         with pytest.raises(ValueError, match="whitespace"):
             _article(url)
 
+    def test_url_error_message_does_not_embed_raw_control_characters(self) -> None:
+        with pytest.raises(ValueError) as exc_info:
+            _article("https://example.com/a\nINJECTED log line\x00")
+        message = str(exc_info.value).split("[type=")[0]
+        assert "\n" not in message.split("Value error,")[1]
+        assert "\x00" not in message
+
     @pytest.mark.parametrize(
         "url",
         [
