@@ -16,7 +16,12 @@ from aiohttp import web
 from nexus_common.schemas.enums import EventType
 from nexus_common.schemas.health_alert import HealthAlert
 from nexus_common.schemas.market_event import MarketEvent
-from nexus_ingestion.adapters.news_adapter import NewsAdapter, _strip_invalid_char_refs
+from nexus_ingestion.adapters import news_adapter as news_adapter_module
+from nexus_ingestion.adapters.news_adapter import (
+    NewsAdapter,
+    _clean_text,
+    _strip_invalid_char_refs,
+)
 from nexus_ingestion.config import NewsSourceType
 
 
@@ -49,6 +54,51 @@ def _make_rss_entry(title: str = "Test Article", link: str = "https://example.co
     entry.link = link
     entry.published_parsed = (2026, 3, 22, 10, 15, 0, 0, 0, 0)
     return entry
+
+
+class TestCleanTextBound:
+    """The raw value is cut before parsing, so hostile markup costs a bounded amount of work."""
+
+    @pytest.mark.parametrize("max_chars", [500, 1000])
+    def test_parser_receives_a_bounded_input(
+        self, monkeypatch: pytest.MonkeyPatch, max_chars: int
+    ) -> None:
+        fed: list[str] = []
+        original = news_adapter_module._TextExtractor.feed
+
+        def spy(self: news_adapter_module._TextExtractor, data: str) -> None:
+            fed.append(data)
+            original(self, data)
+
+        monkeypatch.setattr(news_adapter_module._TextExtractor, "feed", spy)
+
+        assert len(_clean_text("<a" * 50_000, max_chars)) <= max_chars
+        assert len(fed) == 1
+        assert len(fed[0]) <= max_chars * 16
+
+    def test_fallback_receives_a_bounded_input(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen: list[str] = []
+
+        class _SpyRegex:
+            def sub(self, repl: str, string: str) -> str:
+                seen.append(string)
+                return string
+
+        def broken_feed(self: object, data: str) -> None:
+            raise ValueError("parser failure")
+
+        monkeypatch.setattr(news_adapter_module._TextExtractor, "feed", broken_feed)
+        monkeypatch.setattr(news_adapter_module, "_HTML_TAG_RE", _SpyRegex())
+
+        _clean_text("<b>x</b>" * 50_000, 500)
+
+        assert len(seen) == 1
+        assert len(seen[0]) <= 500 * 16
+
+    def test_text_within_the_bound_is_unchanged(self) -> None:
+        markup = "<span></span>" * 500  # 6,500 raw characters, far more than the 500 kept
+        assert _clean_text(markup + "Bitcoin &amp; more", 500) == "Bitcoin & more"
+        assert _clean_text("a < b and c > d", 500) == "a < b and c > d"
 
 
 class TestRSSNormalization:

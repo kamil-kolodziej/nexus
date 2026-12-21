@@ -34,6 +34,9 @@ _BLOCK_TAGS = frozenset(
 )
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]")
 _CONTROL_OR_SPACE_RE = re.compile(r"[\s\x00-\x1f\x7f]")
+# Raw characters parsed per kept character: markup is cut before parsing so a hostile field costs
+# a bounded amount of event-loop time, whatever the Python version's HTML parser does with it.
+_RAW_CHARS_PER_KEPT_CHAR = 16
 _SKIPPED_TAGS = frozenset({"script", "style"})
 _CHAR_REF_RE = re.compile(rb"&#(?:[xX]([0-9A-Fa-f]{1,8})|([0-9]{1,10}));")
 _DEFAULT_MAX_FEED_BYTES = 5 * 1024 * 1024
@@ -107,6 +110,7 @@ def _clean_text(value: str | None, max_chars: int) -> str:
     """Strip markup, decode entities once, drop control characters, collapse spaces, truncate."""
     if not value:
         return ""
+    value = value[: max_chars * _RAW_CHARS_PER_KEPT_CHAR]
     extractor = _TextExtractor()
     try:
         extractor.feed(value)
