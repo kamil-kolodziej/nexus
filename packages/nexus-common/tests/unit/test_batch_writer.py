@@ -264,6 +264,21 @@ class TestStartStop:
         # writer loop or the post-cancel _flush_batch.
         assert copy.await_count >= 1
 
+    async def test_stop_flushes_remaining_events(self) -> None:
+        copy = AsyncMock()
+        pool = _make_pool(copy)
+        writer = _writer()
+        writer._pool = pool
+        writer._task = None
+        writer.enqueue(_event(1))
+        writer.enqueue(_event(2))
+
+        await writer.stop()
+
+        copy.assert_awaited_once()
+        assert len(copy.await_args.kwargs["records"]) == 2
+        pool.close.assert_awaited_once()
+
     async def test_stop_with_no_task_does_not_raise(self) -> None:
         writer = _writer()
         writer._pool = None
