@@ -174,6 +174,12 @@ class TestCandleNormalization:
         assert event.event_type == EventType.CANDLE
         assert strict._malformed_count == 0
 
+    def test_candle_just_inside_the_age_bound_accepted(self) -> None:
+        strict = ExchangeAdapter("binance", timestamp_tolerance=60)
+        event = strict._normalize_candle("BTC/USDT", self._candle_aged(119))
+        assert event is not None
+        assert strict._malformed_count == 0
+
     def test_candle_older_than_timeframe_plus_tolerance_rejected(self) -> None:
         strict = ExchangeAdapter("binance", timestamp_tolerance=60)
         event = strict._normalize_candle("BTC/USDT", self._candle_aged(125))
@@ -264,7 +270,7 @@ class TestTimestampTolerance:
         event = adapter._normalize_tick("BTC/USDT", ticker)
         assert event is not None
 
-    def test_tick_and_trade_keep_strict_tolerance(self) -> None:
+    def test_non_candle_events_keep_strict_tolerance(self) -> None:
         strict = ExchangeAdapter("binance", timestamp_tolerance=60)
         old_ts_ms = int((time.time() - 61) * 1000)
         ticker = {
@@ -276,8 +282,14 @@ class TestTimestampTolerance:
         }
         trade = {"id": "1", "price": 100.0, "amount": 1.0, "side": "buy", "timestamp": old_ts_ms}
         assert strict._normalize_tick("BTC/USDT", ticker) is None
+        book = {
+            "bids": [[100.0, 1.0]],
+            "asks": [[101.0, 1.0]],
+            "timestamp": old_ts_ms,
+        }
         assert strict._normalize_trade("BTC/USDT", trade) is None
-        assert strict._malformed_count == 2
+        assert strict._normalize_order_book("BTC/USDT", book) is None
+        assert strict._malformed_count == 3
 
 
 class TestMalformedPayloadHandling:
