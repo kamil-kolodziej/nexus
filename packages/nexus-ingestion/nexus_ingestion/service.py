@@ -155,7 +155,16 @@ class IngestionService:
         }
 
     async def handle_event(self, event: MarketEvent) -> None:
-        """Route an event to all consumers: publisher, writer, gap detector."""
+        """Route an event to all consumers: writer, gap detector, publisher.
+
+        The synchronous in-memory steps run first so that a slow or hung Redis publish
+        cannot delay the TimescaleDB queue or the gap detector.
+        """
+        persisted = self._timescale_writer.enqueue(event) if self._timescale_writer else True
+
+        if self._gap_detector and event.asset:
+            self._gap_detector.record_event(event.source, event.asset)
+
         # Publish to appropriate Redis stream
         if event.event_type == EventType.NEWS_ARTICLE:
             if self._news_publisher:
@@ -164,27 +173,21 @@ class IngestionService:
             if self._market_publisher:
                 await self._market_publisher.publish(event.to_redis_fields())
 
-        # Persist to TimescaleDB
-        if self._timescale_writer:
-            if not self._timescale_writer.enqueue(event):
-                logger.warning(
-                    "timescale_queue_full_event_dropped",
-                    source=event.source,
-                    event_type=event.event_type,
+        if not persisted:
+            logger.warning(
+                "timescale_queue_full_event_dropped",
+                source=event.source,
+                event_type=event.event_type,
+            )
+            await self.handle_health_alert(
+                HealthAlert(
+                    alert_type="PERSISTENCE_ERROR",
+                    adapter_id=event.source,
+                    severity=Severity.MEDIUM,
+                    timestamp=datetime.now(UTC),
+                    message=(f"TimescaleDB queue full — event dropped for {event.source}"),
                 )
-                await self.handle_health_alert(
-                    HealthAlert(
-                        alert_type="PERSISTENCE_ERROR",
-                        adapter_id=event.source,
-                        severity=Severity.MEDIUM,
-                        timestamp=datetime.now(UTC),
-                        message=(f"TimescaleDB queue full — event dropped for {event.source}"),
-                    )
-                )
-
-        # Update gap detector
-        if self._gap_detector and event.asset:
-            self._gap_detector.record_event(event.source, event.asset)
+            )
 
         # Call additional callback if set
         if self._event_callback:

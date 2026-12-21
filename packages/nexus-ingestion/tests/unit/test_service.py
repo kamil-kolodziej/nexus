@@ -193,6 +193,13 @@ class TestHandleEventRouting:
             payload={"bid": 1.0, "ask": 1.1, "last": 1.05, "volume_24h": 100.0},
         )
 
+    @staticmethod
+    def _hanging_publisher() -> MagicMock:
+        never_set = asyncio.Event()
+        publisher = MagicMock()
+        publisher.publish = AsyncMock(side_effect=never_set.wait)
+        return publisher
+
     async def test_news_article_routed_to_news_publisher(self) -> None:
         service = IngestionService(_make_config())
         market_pub = AsyncMock()
@@ -218,6 +225,62 @@ class TestHandleEventRouting:
 
         market_pub.publish.assert_awaited_once()
         news_pub.publish.assert_not_awaited()
+
+    async def test_event_persisted_when_redis_publish_hangs(self) -> None:
+        service = IngestionService(_make_config())
+        service._market_publisher = self._hanging_publisher()
+        writer = MagicMock()
+        writer.enqueue.return_value = True
+        service._timescale_writer = writer
+
+        task = asyncio.create_task(service.handle_event(self._make_event(EventType.TICK)))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        try:
+            writer.enqueue.assert_called_once()
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def test_gap_detector_updated_when_redis_publish_hangs(self) -> None:
+        service = IngestionService(_make_config())
+        service._market_publisher = self._hanging_publisher()
+        gap = MagicMock()
+        service._gap_detector = gap
+
+        event = self._make_event(EventType.TICK)
+        task = asyncio.create_task(service.handle_event(event))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        try:
+            gap.record_event.assert_called_once_with(event.source, event.asset)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def test_call_order_enqueue_before_publish(self) -> None:
+        service = IngestionService(_make_config())
+        calls: list[str] = []
+
+        writer = MagicMock()
+        writer.enqueue.side_effect = lambda _event: calls.append("enqueue") or True
+        gap = MagicMock()
+        gap.record_event.side_effect = lambda *_args: calls.append("gap")
+        publisher = AsyncMock()
+        publisher.publish.side_effect = lambda _fields: calls.append("publish")
+        service._timescale_writer = writer
+        service._gap_detector = gap
+        service._market_publisher = publisher
+
+        await service.handle_event(self._make_event(EventType.TICK))
+
+        assert calls == ["enqueue", "gap", "publish"]
+
+    async def test_no_writer_gap_detector_or_publisher_wired(self) -> None:
+        service = IngestionService(_make_config())
+
+        await service.handle_event(self._make_event(EventType.TICK))
+        await service.handle_event(self._make_event(EventType.NEWS_ARTICLE, asset=None))
 
 
 class TestEnqueueFullEmitsHealthAlert:
@@ -262,6 +325,23 @@ class TestEnqueueFullEmitsHealthAlert:
         await service.handle_event(self._make_event())
 
         health_pub.publish.assert_not_awaited()
+
+    async def test_event_still_published_when_queue_full(self) -> None:
+        service = IngestionService(_make_config())
+
+        writer = MagicMock()
+        writer.enqueue.return_value = False
+        service._timescale_writer = writer
+        market_pub = AsyncMock()
+        service._market_publisher = market_pub
+        health_pub = AsyncMock()
+        service._health_publisher = health_pub
+
+        await service.handle_event(self._make_event())
+
+        market_pub.publish.assert_awaited_once()
+        health_pub.publish.assert_awaited_once()
+        assert health_pub.publish.call_args[0][0].alert_type == "PERSISTENCE_ERROR"
 
 
 class TestRestartTaskCancelledOnStop:
