@@ -5,13 +5,17 @@ Tests RSS normalization, HTTP failure handling, dedup, and NEWS_SOURCE_DOWN aler
 
 from __future__ import annotations
 
+import os
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass, field
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from aiohttp import web
 from nexus_common.schemas.enums import EventType
 from nexus_common.schemas.health_alert import HealthAlert
 from nexus_common.schemas.market_event import MarketEvent
-from nexus_ingestion.adapters.news_adapter import NewsAdapter
+from nexus_ingestion.adapters.news_adapter import NewsAdapter, _strip_invalid_char_refs
 from nexus_ingestion.config import NewsSourceType
 
 
@@ -92,11 +96,23 @@ class TestRSSNormalization:
         assert event is None
 
 
-def _make_rss_session(status: int = 200, body: str = "<rss/>") -> MagicMock:
+def _make_rss_session(
+    status: int = 200,
+    body: bytes = b"<rss/>",
+    content_type: str = "application/rss+xml",
+    content_length: int | None = None,
+) -> MagicMock:
     """Return a mock aiohttp session whose get() supports `async with`."""
-    mock_resp = AsyncMock()
+
+    async def iter_chunked(size: int) -> AsyncIterator[bytes]:
+        for i in range(0, len(body), size):
+            yield body[i : i + size]
+
+    mock_resp = MagicMock()
     mock_resp.status = status
-    mock_resp.text = AsyncMock(return_value=body)
+    mock_resp.content_length = content_length
+    mock_resp.headers = {"Content-Type": content_type}
+    mock_resp.content.iter_chunked = iter_chunked
     mock_session = MagicMock()
     mock_session.get.return_value.__aenter__ = AsyncMock(return_value=mock_resp)
     mock_session.get.return_value.__aexit__ = AsyncMock(return_value=False)
@@ -228,3 +244,281 @@ class TestNewsAdapterLifecycle:
         assert adapter._session is not None
         await adapter.stop()
         assert adapter._session is None
+
+
+_RSS_TEMPLATE = (
+    '<?xml version="1.0" encoding="{encoding}"?><rss version="2.0"><channel><title>t</title>'
+    "<item><title>{title}</title><link>{link}</link><description>s</description></item>"
+    "</channel></rss>"
+)
+
+
+def _rss(
+    title: str = "Headline", link: str = "http://example.test/1", encoding: str = "utf-8"
+) -> str:
+    return _RSS_TEMPLATE.format(title=title, link=link, encoding=encoding)
+
+
+@dataclass
+class _FeedServer:
+    base_url: str
+    hits: list[str] = field(default_factory=list)
+    routes: dict[str, Callable[[web.Request], Awaitable[web.StreamResponse]]] = field(
+        default_factory=dict
+    )
+
+    def add(self, path: str, body: bytes, content_type: str = "application/rss+xml") -> None:
+        async def handler(_request: web.Request) -> web.StreamResponse:
+            return web.Response(body=body, headers={"Content-Type": content_type})
+
+        self.routes[path] = handler
+
+    def add_chunked(self, path: str, chunks: list[bytes]) -> None:
+        async def handler(request: web.Request) -> web.StreamResponse:
+            resp = web.StreamResponse(headers={"Content-Type": "application/rss+xml"})
+            resp.enable_chunked_encoding()
+            await resp.prepare(request)
+            for chunk in chunks:
+                await resp.write(chunk)
+            await resp.write_eof()
+            return resp
+
+        self.routes[path] = handler
+
+
+@pytest.fixture
+async def feed_server():
+    server = _FeedServer(base_url="")
+
+    @web.middleware
+    async def record(request: web.Request, handler):
+        server.hits.append(request.path)
+        return await handler(request)
+
+    async def dispatch(request: web.Request) -> web.StreamResponse:
+        route = server.routes.get(request.path)
+        if route is None:
+            raise web.HTTPNotFound
+        return await route(request)
+
+    app = web.Application(middlewares=[record])
+    app.router.add_get("/{tail:.*}", dispatch)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+    server.base_url = f"http://127.0.0.1:{port}"
+    yield server
+    await runner.cleanup()
+
+
+async def _poll_server(
+    server: _FeedServer,
+    path: str,
+    events: list[MarketEvent],
+    alerts: list[HealthAlert],
+    **kwargs: object,
+) -> NewsAdapter:
+    adapter = NewsAdapter(
+        "srv",
+        f"{server.base_url}{path}",
+        event_callback=events.append,
+        health_callback=alerts.append,
+        **kwargs,  # type: ignore[arg-type]
+    )
+    await adapter.connect()
+    try:
+        await adapter._poll_rss()
+    finally:
+        await adapter.stop()
+    return adapter
+
+
+def _alert_types(alerts: list[HealthAlert]) -> list[str]:
+    return [a.alert_type for a in alerts]
+
+
+class TestUntrustedBody:
+    @pytest.mark.asyncio
+    async def test_url_body_is_not_fetched(
+        self, feed_server: _FeedServer, events: list, alerts: list
+    ) -> None:
+        feed_server.add("/internal", _rss("INTERNAL SECRET").encode())
+        feed_server.add("/ssrf", f"{feed_server.base_url}/internal".encode())
+
+        await _poll_server(feed_server, "/ssrf", events, alerts)
+
+        assert feed_server.hits == ["/ssrf"]
+        assert events == []
+
+    @pytest.mark.asyncio
+    async def test_path_body_is_not_opened(
+        self, feed_server: _FeedServer, events: list, alerts: list, tmp_path
+    ) -> None:
+        local_file = tmp_path / "local.xml"
+        local_file.write_text(_rss("LOCALFILE SECRET"))
+        assert os.path.exists(local_file)
+        feed_server.add("/file", str(local_file).encode())
+
+        await _poll_server(feed_server, "/file", events, alerts)
+
+        assert events == []
+
+    @pytest.mark.asyncio
+    async def test_oversized_body_rejected_by_content_length(
+        self, feed_server: _FeedServer, events: list, alerts: list
+    ) -> None:
+        feed_server.add("/big", _rss("Big").encode() + b" " * 2000)
+
+        await _poll_server(feed_server, "/big", events, alerts, max_feed_bytes=1000)
+
+        assert events == []
+        assert _alert_types(alerts) == ["NEWS_SOURCE_DOWN"]
+
+    @pytest.mark.asyncio
+    async def test_oversized_body_rejected_while_streaming(
+        self, feed_server: _FeedServer, events: list, alerts: list
+    ) -> None:
+        body = _rss("Big").encode()
+        feed_server.add_chunked("/big", [body, b" " * 1000, b" " * 1000])
+
+        await _poll_server(feed_server, "/big", events, alerts, max_feed_bytes=1000)
+
+        assert events == []
+        assert _alert_types(alerts) == ["NEWS_SOURCE_DOWN"]
+
+    @pytest.mark.asyncio
+    async def test_body_within_limit_is_parsed(
+        self, feed_server: _FeedServer, events: list, alerts: list
+    ) -> None:
+        feed_server.add("/ok", _rss("Fine").encode())
+
+        await _poll_server(feed_server, "/ok", events, alerts, max_feed_bytes=1000)
+
+        assert [e.payload["headline"] for e in events] == ["Fine"]
+        assert alerts == []
+
+
+class TestEncoding:
+    @pytest.mark.asyncio
+    async def test_xml_declared_encoding_respected(
+        self, adapter: NewsAdapter, events: list, alerts: list
+    ) -> None:
+        body = _rss("Биткоин", encoding="windows-1251").encode("cp1251")
+        adapter._session = _make_rss_session(body=body, content_type="application/rss+xml")
+
+        await adapter._poll_rss()
+
+        assert [e.payload["headline"] for e in events] == ["Биткоин"]
+        assert alerts == []
+
+
+class TestInvalidCharacterReferences:
+    @pytest.mark.asyncio
+    async def test_surrogate_reference_does_not_crash(
+        self, adapter: NewsAdapter, events: list, alerts: list
+    ) -> None:
+        adapter._session = _make_rss_session(body=_rss("A&#xD800;B").encode())
+
+        await adapter._poll_rss()
+
+        assert [e.payload["headline"] for e in events] == ["AB"]
+        assert alerts == []
+
+    @pytest.mark.asyncio
+    async def test_nul_reference_removed(
+        self, adapter: NewsAdapter, events: list, alerts: list
+    ) -> None:
+        adapter._session = _make_rss_session(body=_rss("A&#0;B").encode())
+
+        await adapter._poll_rss()
+
+        assert [e.payload["headline"] for e in events] == ["AB"]
+        assert alerts == []
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            (b"A&#233;B", b"A&#233;B"),
+            (b"A&#x1F600;B", b"A&#x1F600;B"),
+            (b"A&#x9;B", b"A&#x9;B"),
+            (b"A&#0;B", b"AB"),
+            (b"A&#xD800;B", b"AB"),
+            (b"A&#55296;B", b"AB"),
+            (b"A&#xFFFE;B", b"AB"),
+            (b"A&#x110000;B", b"AB"),
+            (b"A&amp;B", b"A&amp;B"),
+        ],
+    )
+    def test_strip_invalid_char_refs(self, raw: bytes, expected: bytes) -> None:
+        assert _strip_invalid_char_refs(raw) == expected
+
+
+class TestNotAFeed:
+    @pytest.mark.asyncio
+    async def test_html_200_response_is_failed_fetch(
+        self, adapter: NewsAdapter, events: list, alerts: list
+    ) -> None:
+        adapter._session = _make_rss_session(
+            body=b"<html><body>Just a moment...</body></html>", content_type="text/html"
+        )
+
+        await adapter._poll_rss()
+        await adapter._poll_rss()
+
+        assert events == []
+        assert _alert_types(alerts) == ["NEWS_SOURCE_DOWN"]
+
+    @pytest.mark.asyncio
+    async def test_empty_valid_feed_is_success(
+        self, adapter: NewsAdapter, events: list, alerts: list
+    ) -> None:
+        body = b'<?xml version="1.0"?><rss version="2.0"><channel><title>t</title></channel></rss>'
+        adapter._session = _make_rss_session(body=body)
+
+        await adapter._poll_rss()
+
+        assert events == []
+        assert alerts == []
+
+    @pytest.mark.asyncio
+    async def test_real_feed_after_non_feed_recovers(
+        self, adapter: NewsAdapter, events: list, alerts: list
+    ) -> None:
+        adapter._session = _make_rss_session(body=b"<html>captcha</html>", content_type="text/html")
+        await adapter._poll_rss()
+        adapter._session = _make_rss_session(body=_rss().encode())
+        await adapter._poll_rss()
+
+        assert _alert_types(alerts) == ["NEWS_SOURCE_DOWN", "NEWS_SOURCE_RECOVERED"]
+        assert len(events) == 1
+
+    @pytest.mark.asyncio
+    async def test_parse_exception_is_failed_fetch(
+        self, adapter: NewsAdapter, events: list, alerts: list
+    ) -> None:
+        adapter._session = _make_rss_session(body=_rss().encode())
+
+        with patch(
+            "nexus_ingestion.adapters.news_adapter.feedparser.parse",
+            side_effect=UnicodeEncodeError("utf-8", "x", 0, 1, "boom"),
+        ):
+            await adapter._poll_rss()
+
+        assert events == []
+        assert _alert_types(alerts) == ["NEWS_SOURCE_DOWN"]
+
+
+class TestRecoveredAfterParse:
+    @pytest.mark.asyncio
+    async def test_recovered_only_after_successful_parse(
+        self, adapter: NewsAdapter, alerts: list
+    ) -> None:
+        adapter._session = _make_rss_session(status=503)
+        await adapter._poll_rss()
+
+        adapter._session = _make_rss_session(body=b"<html>not a feed</html>")
+        await adapter._poll_rss()
+
+        assert _alert_types(alerts) == ["NEWS_SOURCE_DOWN"]

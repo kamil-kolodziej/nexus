@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import re
 from calendar import timegm
 from collections import OrderedDict
@@ -22,6 +23,47 @@ from nexus_ingestion.config import NewsSourceType
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _WHITESPACE_RE = re.compile(r"\s+")
+_CHAR_REF_RE = re.compile(rb"&#(?:[xX]([0-9A-Fa-f]{1,8})|([0-9]{1,10}));")
+_DEFAULT_MAX_FEED_BYTES = 5 * 1024 * 1024
+_READ_CHUNK_BYTES = 64 * 1024
+
+
+class _FeedTooLarge(Exception):
+    """The response body is larger than the configured limit."""
+
+
+async def _read_limited(resp: aiohttp.ClientResponse, limit: int) -> bytes:
+    """Read the response body, raising `_FeedTooLarge` as soon as it exceeds `limit` bytes."""
+    if resp.content_length is not None and resp.content_length > limit:
+        raise _FeedTooLarge(f"content-length {resp.content_length} exceeds {limit}")
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in resp.content.iter_chunked(_READ_CHUNK_BYTES):
+        total += len(chunk)
+        if total > limit:
+            raise _FeedTooLarge(f"body exceeds {limit} bytes")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _xml_char_ok(cp: int) -> bool:
+    """Whether a code point is a legal XML 1.0 character."""
+    return (
+        cp in (0x9, 0xA, 0xD)
+        or 0x20 <= cp <= 0xD7FF
+        or 0xE000 <= cp <= 0xFFFD
+        or 0x10000 <= cp <= 0x10FFFF
+    )
+
+
+def _strip_invalid_char_refs(raw: bytes) -> bytes:
+    """Remove numeric character references to code points that XML 1.0 does not allow."""
+
+    def repl(m: re.Match[bytes]) -> bytes:
+        cp = int(m.group(1), 16) if m.group(1) else int(m.group(2))
+        return m.group(0) if _xml_char_ok(cp) else b""
+
+    return _CHAR_REF_RE.sub(repl, raw)
 
 
 class NewsAdapter(BaseAdapter):
@@ -34,6 +76,7 @@ class NewsAdapter(BaseAdapter):
         source_type: NewsSourceType = NewsSourceType.RSS,
         *,
         poll_interval: int = 300,
+        max_feed_bytes: int = _DEFAULT_MAX_FEED_BYTES,
         event_callback: Callable[[MarketEvent], Any] | None = None,
         health_callback: Callable[[HealthAlert], Any] | None = None,
     ) -> None:
@@ -45,6 +88,7 @@ class NewsAdapter(BaseAdapter):
         self._source_url = source_url
         self._source_type = source_type
         self._poll_interval = poll_interval
+        self._max_feed_bytes = max_feed_bytes
         self._event_callback = event_callback
         self._health_callback = health_callback
         self._session: aiohttp.ClientSession | None = None
@@ -113,16 +157,36 @@ class NewsAdapter(BaseAdapter):
                     self.record_error()
                     await self._emit_source_down_alert()
                     return
-                body = await resp.text()
-                await self._emit_source_recovered_alert()
+                raw = await _read_limited(resp, self._max_feed_bytes)
+                content_type = resp.headers.get("Content-Type", "")
         except Exception as e:
             self._logger.warning("rss_fetch_error", source_name=self._source_name, error=str(e))
             self.record_error()
             await self._emit_source_down_alert()
             return
 
-        # Parse RSS in thread to avoid blocking
-        feed = await asyncio.to_thread(feedparser.parse, body)
+        # Parse in a thread to avoid blocking. A file-like object makes feedparser read the
+        # encoding from the HTTP header or the XML declaration and never treat the body as a
+        # URL or a path.
+        try:
+            feed = await asyncio.to_thread(
+                feedparser.parse,
+                io.BytesIO(_strip_invalid_char_refs(raw)),
+                response_headers={"content-type": content_type},
+            )
+        except Exception as e:
+            self._logger.warning("rss_parse_error", source_name=self._source_name, error=str(e))
+            self.record_error()
+            await self._emit_source_down_alert()
+            return
+
+        if not feed.version and not feed.entries:
+            self._logger.warning("rss_not_a_feed", source_name=self._source_name)
+            self.record_error()
+            await self._emit_source_down_alert()
+            return
+
+        await self._emit_source_recovered_alert()
 
         for entry in feed.entries:
             url = getattr(entry, "link", "")
