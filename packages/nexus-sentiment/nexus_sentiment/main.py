@@ -63,7 +63,7 @@ async def run() -> None:
         sys.exit(1)
 
     # Create Redis connection
-    redis = await create_redis_client(config.redis_url)
+    redis = await create_redis_client(config.redis_url, socket_timeout=config.redis_socket_timeout)
 
     # Create publishers
     redis_publisher = RedisPublisher(

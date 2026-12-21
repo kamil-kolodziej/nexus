@@ -32,7 +32,7 @@ class SentimentConfig(BaseSettings):
     output_stream: str = "nexus:sentiment-events"
     health_stream: str = "nexus:sentiment-health-events"
     consumer_group: str = "nexus-sentiment-group"
-    block_timeout: int = 5000
+    block_timeout: int = Field(default=5000, gt=0)
     output_maxlen: int = 50000
     health_maxlen: int = 5000
 
@@ -54,6 +54,11 @@ class SentimentConfig(BaseSettings):
     health_host: str = "127.0.0.1"
     health_port: int = 8081
     log_env: str = "production"
+
+    @property
+    def redis_socket_timeout(self) -> float:
+        """Socket timeout in seconds; must exceed the XREADGROUP block time."""
+        return self.block_timeout / 1000 + 5.0
 
     @classmethod
     def settings_customise_sources(

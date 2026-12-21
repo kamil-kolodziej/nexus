@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import pytest
+from pydantic import ValidationError
+
 
 class TestSentimentConfig:
     """Tests for SentimentConfig TOML loading and env var precedence."""
@@ -89,3 +92,21 @@ dsn = "postgresql://tsdb:5432/nexus"
 
         config = SentimentConfig()
         assert config.timescaledb_dsn == "postgresql://tsdb:5432/nexus"
+
+
+class TestRedisTimeouts:
+    @pytest.mark.parametrize("block_timeout", [0, -1])
+    def test_block_timeout_must_be_positive(self, monkeypatch, block_timeout):
+        monkeypatch.setenv("NEXUS_CONFIG_FILE", "/nonexistent/config.toml")
+        from nexus_sentiment.config import SentimentConfig
+
+        with pytest.raises(ValidationError):
+            SentimentConfig(block_timeout=block_timeout)
+
+    @pytest.mark.parametrize("block_timeout", [1, 5000, 30000])
+    def test_redis_socket_timeout_exceeds_block_timeout(self, monkeypatch, block_timeout):
+        monkeypatch.setenv("NEXUS_CONFIG_FILE", "/nonexistent/config.toml")
+        from nexus_sentiment.config import SentimentConfig
+
+        config = SentimentConfig(block_timeout=block_timeout)
+        assert config.redis_socket_timeout > block_timeout / 1000
