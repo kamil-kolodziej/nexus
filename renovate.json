@@ -48,12 +48,6 @@
       "separateMajorMinor": true
     },
     {
-      "description": "Stay below redis-py 8: it sets a default socket_timeout of 5 s that interrupts blocking stream reads",
-      "matchDatasources": ["pypi"],
-      "matchPackageNames": ["redis"],
-      "allowedVersions": "<8"
-    },
-    {
       "description": "Keep the Python version in the Dockerfiles and .python-version in one PR",
       "matchManagers": ["dockerfile", "pyenv"],
       "matchPackageNames": ["python"],

@@ -9,8 +9,7 @@ description = "Sentiment analysis pipeline for the Nexus trading platform"
 requires-python = ">=3.12"
 dependencies = [
     "nexus-common[service]",
-    # redis-py 8 sets a default socket_timeout of 5 s, which interrupts blocking stream reads.
-    "redis[hiredis]>=5.0,<8",
+    "redis[hiredis]>=5.0,<9",
     "pydantic>=2.0",
     "pydantic-settings>=2.0",
     "vaderSentiment>=3.3",
