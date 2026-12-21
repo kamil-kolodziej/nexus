@@ -1809,15 +1809,26 @@ dependencies = [
 
 [package.optional-dependencies]
 dev = [
+    { name = "asyncpg" },
+    { name = "fastapi" },
     { name = "hypothesis" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "uvicorn" },
+]
+service = [
+    { name = "asyncpg" },
+    { name = "fastapi" },
+    { name = "uvicorn" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "asyncpg", marker = "extra == 'service'", specifier = ">=0.29" },
+    { name = "fastapi", marker = "extra == 'service'", specifier = ">=0.110" },
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.0" },
+    { name = "nexus-common", extras = ["service"], marker = "extra == 'dev'", editable = "packages/nexus-common" },
     { name = "pydantic", specifier = ">=2.0" },
     { name = "pydantic-settings", specifier = ">=2.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=7.0" },
@@ -1825,8 +1836,9 @@ requires-dist = [
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
     { name = "redis", extras = ["hiredis"], specifier = ">=5.0,<8" },
     { name = "structlog", specifier = ">=21.5" },
+    { name = "uvicorn", marker = "extra == 'service'", specifier = ">=0.27" },
 ]
-provides-extras = ["dev"]
+provides-extras = ["service", "dev"]
 
 [[package]]
 name = "nexus-ingestion"
@@ -1834,11 +1846,10 @@ version = "0.1.0"
 source = { editable = "packages/nexus-ingestion" }
 dependencies = [
     { name = "aiohttp" },
-    { name = "asyncpg" },
     { name = "ccxt" },
     { name = "fastapi" },
     { name = "feedparser" },
-    { name = "nexus-common" },
+    { name = "nexus-common", extra = ["service"] },
     { name = "uvicorn" },
     { name = "uvloop", marker = "sys_platform != 'win32'" },
 ]
@@ -1857,13 +1868,12 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "aiohttp", specifier = ">=3.9" },
-    { name = "asyncpg", specifier = ">=0.29" },
     { name = "ccxt", specifier = ">=4.0" },
     { name = "fastapi", specifier = ">=0.110" },
     { name = "feedparser", specifier = ">=6.0" },
     { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.27" },
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.0" },
-    { name = "nexus-common", editable = "packages/nexus-common" },
+    { name = "nexus-common", extras = ["service"], editable = "packages/nexus-common" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=7.0" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.21" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
@@ -1879,9 +1889,8 @@ name = "nexus-sentiment"
 version = "0.1.0"
 source = { editable = "packages/nexus-sentiment" }
 dependencies = [
-    { name = "asyncpg" },
     { name = "fastapi" },
-    { name = "nexus-common" },
+    { name = "nexus-common", extra = ["service"] },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "pyyaml" },
@@ -1909,11 +1918,10 @@ finbert = [
 
 [package.metadata]
 requires-dist = [
-    { name = "asyncpg", specifier = ">=0.29" },
     { name = "fastapi", specifier = ">=0.110" },
     { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.27" },
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.0" },
-    { name = "nexus-common", editable = "packages/nexus-common" },
+    { name = "nexus-common", extras = ["service"], editable = "packages/nexus-common" },
     { name = "pydantic", specifier = ">=2.0" },
     { name = "pydantic-settings", specifier = ">=2.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=7.0" },
