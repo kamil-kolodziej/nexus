@@ -15,6 +15,9 @@ from pydantic import SecretStr
 
 from nexus_ingestion.adapters.base import BaseAdapter
 
+_CANDLE_TIMEFRAME = "1m"
+_CANDLE_PERIOD_S = 60
+
 
 class ExchangeAdapter(BaseAdapter):
     """Adapter for exchange market data via ccxt.pro WebSocket streams."""
@@ -161,7 +164,7 @@ class ExchangeAdapter(BaseAdapter):
         """Watch OHLCV candles for an asset."""
         while self._running:
             try:
-                ohlcv_list = await self._exchange.watch_ohlcv(asset, "1m")
+                ohlcv_list = await self._exchange.watch_ohlcv(asset, _CANDLE_TIMEFRAME)
                 if self.status != AdapterStatus.CONNECTED:
                     await self._transition_to_connected(f"watch_ohlcv:{asset}")
                 for ohlcv in ohlcv_list:
@@ -281,7 +284,9 @@ class ExchangeAdapter(BaseAdapter):
                 self.record_malformed()
                 return None
 
-            ts = self._parse_timestamp(ts_ms)
+            # A candle's timestamp is the start of its interval, so its final update is
+            # up to one period older than the event time of a tick or trade.
+            ts = self._parse_timestamp(ts_ms, max_age_extra=_CANDLE_PERIOD_S)
             if ts is None:
                 self.record_malformed()
                 return None
@@ -297,7 +302,7 @@ class ExchangeAdapter(BaseAdapter):
                     "low": l_,
                     "close": c,
                     "volume": v or 0,
-                    "timeframe": "1m",
+                    "timeframe": _CANDLE_TIMEFRAME,
                 },
             )
         except Exception:
@@ -305,21 +310,31 @@ class ExchangeAdapter(BaseAdapter):
             self._logger.debug("normalize_candle_failed", asset=asset, exc_info=True)
             return None
 
-    def _parse_timestamp(self, ts: int | float | None) -> datetime | None:
-        """Parse millisecond timestamp, validate against tolerance window."""
+    def _parse_timestamp(
+        self, ts: int | float | None, *, max_age_extra: float = 0.0
+    ) -> datetime | None:
+        """Parse millisecond timestamp, validate against tolerance window.
+
+        Timestamps may be at most `timestamp_tolerance` s in the future and at most
+        `timestamp_tolerance + max_age_extra` s in the past.
+        """
         if ts is None:
             return None
 
         try:
             dt = datetime.fromtimestamp(ts / 1000, tz=UTC)
             now = datetime.now(UTC)
-            diff = abs((now - dt).total_seconds())
-            if diff > self._timestamp_tolerance:
+            age = (now - dt).total_seconds()
+            if age > self._timestamp_tolerance + max_age_extra or age < -self._timestamp_tolerance:
+                log_fields: dict[str, Any] = {}
+                if max_age_extra:
+                    log_fields["max_age_extra_s"] = max_age_extra
                 self._logger.debug(
                     "timestamp_tolerance_exceeded",
                     ts=dt.isoformat(),
-                    diff_s=round(diff, 1),
+                    diff_s=round(abs(age), 1),
                     tolerance_s=self._timestamp_tolerance,
+                    **log_fields,
                 )
                 return None
             return dt

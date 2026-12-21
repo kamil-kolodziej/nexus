@@ -115,6 +115,47 @@ class TestCandleNormalization:
         event = adapter._normalize_candle("BTC/USDT", [1, 2, 3])
         assert event is None
 
+    @staticmethod
+    def _candle_aged(age_s: float) -> list[float]:
+        return [int((time.time() - age_s) * 1000), 100.0, 101.0, 99.0, 100.5, 5.0]
+
+    def test_closing_update_accepted_with_default_tolerance(self) -> None:
+        strict = ExchangeAdapter("binance", timestamp_tolerance=60)
+        event = strict._normalize_candle("BTC/USDT", self._candle_aged(61))
+        assert event is not None
+        assert event.event_type == EventType.CANDLE
+        assert strict._malformed_count == 0
+
+    def test_candle_older_than_timeframe_plus_tolerance_rejected(self) -> None:
+        strict = ExchangeAdapter("binance", timestamp_tolerance=60)
+        event = strict._normalize_candle("BTC/USDT", self._candle_aged(125))
+        assert event is None
+        assert strict._malformed_count == 1
+
+    def test_future_candle_still_rejected(self) -> None:
+        strict = ExchangeAdapter("binance", timestamp_tolerance=60)
+        event = strict._normalize_candle("BTC/USDT", self._candle_aged(-90))
+        assert event is None
+        assert strict._malformed_count == 1
+
+    @pytest.mark.asyncio
+    async def test_watch_and_payload_use_the_same_timeframe(self) -> None:
+        events: list[MarketEvent] = []
+        a = ExchangeAdapter("binance", timestamp_tolerance=60, event_callback=events.append)
+        a._running = True
+
+        async def fake_watch_ohlcv(asset: str, timeframe: str) -> list[list[float]]:
+            a._running = False
+            return [self._candle_aged(1)]
+
+        a._exchange = MagicMock()
+        a._exchange.watch_ohlcv = MagicMock(side_effect=fake_watch_ohlcv)
+        await a._watch_ohlcv("BTC/USDT")
+
+        watched_timeframe = a._exchange.watch_ohlcv.call_args.args[1]
+        assert len(events) == 1
+        assert events[0].payload["timeframe"] == watched_timeframe
+
 
 class TestReadOnlyAccess:
     """Verify no exchange write operations."""
@@ -174,6 +215,21 @@ class TestTimestampTolerance:
         ticker = {"bid": 100.0, "ask": 101.0, "last": 100.5, "quoteVolume": 0, "timestamp": ts_ms}
         event = adapter._normalize_tick("BTC/USDT", ticker)
         assert event is not None
+
+    def test_tick_and_trade_keep_strict_tolerance(self) -> None:
+        strict = ExchangeAdapter("binance", timestamp_tolerance=60)
+        old_ts_ms = int((time.time() - 61) * 1000)
+        ticker = {
+            "bid": 100.0,
+            "ask": 101.0,
+            "last": 100.5,
+            "quoteVolume": 0,
+            "timestamp": old_ts_ms,
+        }
+        trade = {"id": "1", "price": 100.0, "amount": 1.0, "side": "buy", "timestamp": old_ts_ms}
+        assert strict._normalize_tick("BTC/USDT", ticker) is None
+        assert strict._normalize_trade("BTC/USDT", trade) is None
+        assert strict._malformed_count == 2
 
 
 class TestMalformedPayloadHandling:
