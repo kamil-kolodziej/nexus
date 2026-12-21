@@ -76,7 +76,7 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   `asset: str | None`, `timestamp` (naive values become UTC), `event_type: EventType`, `schema_version` (`X.Y.Z`),
   `payload: dict`. The envelope does **not** validate the payload: consumers call `event.validated_payload()` or
   `Model.model_validate(event.payload)`. Payload models enforce `Tick` ask ≥ bid > 0; `OrderBookUpdate` bids
-  descending, asks ascending; `Candle` high/low bounds; `NewsArticle` http(s) URL and `body_summary` ≤ 1000 chars;
+  descending, asks ascending; `Candle` high/low bounds; `NewsArticle` http(s) URL without whitespace or control characters and `body_summary` ≤ 1000 chars;
   `SentimentScore` score in [-1, 1], confidence in [0, 1], `asset` `None` or non-empty, `model_id` without `/`.
 - **Wire format**: `to_redis_fields()` / `from_redis_fields()` give a flat `str` map (`asset=None` ↔ `""`, payload
   as JSON). Syrupy snapshots in `tests/contract/__snapshots__/` pin it; a snapshot diff is a breaking change.

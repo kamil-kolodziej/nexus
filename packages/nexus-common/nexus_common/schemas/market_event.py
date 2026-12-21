@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from nexus_common.schemas.enums import EventType
 
-_URL_RE = re.compile(r"^https?://\S+", re.IGNORECASE)
+_URL_RE = re.compile(r"https?://[^\s\x00-\x1f\x7f]+", re.IGNORECASE)
 _SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 
 
@@ -112,8 +112,11 @@ class NewsArticle(BaseModel):
     @field_validator("url")
     @classmethod
     def valid_url(cls, v: str) -> str:
-        if not _URL_RE.match(v):
-            msg = f"url must start with http:// or https://, got '{v}'"
+        if not _URL_RE.fullmatch(v):
+            msg = (
+                "url must be http:// or https:// without whitespace or control characters, "
+                f"got '{v}'"
+            )
             raise ValueError(msg)
         return v
 

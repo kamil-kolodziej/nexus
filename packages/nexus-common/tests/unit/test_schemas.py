@@ -302,3 +302,39 @@ class TestNewsArticleProperties:
             published_at=datetime.now(UTC),
         )
         assert article.url == "http://example.com/article"
+
+    @pytest.mark.parametrize(
+        "url",
+        ["https://example.com/a\x00b", "https://example.com/a\nb", "https://example.com/a\x7fb"],
+    )
+    def test_url_rejects_control_characters(self, url: str) -> None:
+        with pytest.raises(ValueError, match="control characters"):
+            _article(url)
+
+    @pytest.mark.parametrize(
+        "url", ["https://example.com/a b", "https://example.com/a\tb", "https://exa mple.com"]
+    )
+    def test_url_rejects_whitespace(self, url: str) -> None:
+        with pytest.raises(ValueError, match="whitespace"):
+            _article(url)
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://example.com/search?q=btc&page=2#top",
+            "https://münchen.example/straße/größe",
+            "HTTP://EXAMPLE.COM/A",
+        ],
+    )
+    def test_url_accepts_query_fragment_and_unicode_host_path(self, url: str) -> None:
+        assert _article(url).url == url
+
+
+def _article(url: str) -> NewsArticle:
+    return NewsArticle(
+        headline="Test",
+        body_summary="",
+        url=url,
+        source_name="test",
+        published_at=datetime.now(UTC),
+    )
