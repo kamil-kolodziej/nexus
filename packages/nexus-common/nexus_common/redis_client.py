@@ -6,8 +6,8 @@ from urllib.parse import urlparse, urlunparse
 
 import structlog
 from redis.asyncio import Redis
+from redis.asyncio.retry import Retry
 from redis.backoff import ExponentialBackoff
-from redis.retry import Retry
 
 logger = structlog.get_logger()
 
@@ -24,15 +24,23 @@ async def create_redis_client(
     url: str = "redis://localhost:6379",
     *,
     decode_responses: bool = True,
-    retry_on_timeout: bool = True,
     max_retries: int = 3,
+    socket_timeout: float | None = 10.0,
+    socket_connect_timeout: float | None = 5.0,
 ) -> Redis[str]:
-    """Create an async Redis client with exponential backoff retry."""
+    """Create an async Redis client with explicit timeouts and exponential backoff retry.
+
+    Both timeouts are always passed, so behaviour does not depend on the redis-py default (none in
+    7.x, 5 s in 8.x). ``socket_timeout`` must exceed the block time of any blocking read made with
+    the client. Connection and timeout errors are retried up to ``max_retries`` times; a command
+    may be retried after the server already executed it, so ``XADD`` is at-least-once.
+    """
     retry = Retry(ExponentialBackoff(), retries=max_retries)
     client: Redis[str] = Redis.from_url(  # type: ignore[call-overload]
         url,
         decode_responses=decode_responses,
-        retry_on_timeout=retry_on_timeout,
+        socket_timeout=socket_timeout,
+        socket_connect_timeout=socket_connect_timeout,
         retry=retry,
     )
     # Verify connectivity
