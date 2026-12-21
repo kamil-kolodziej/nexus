@@ -236,6 +236,18 @@ class TestAlertTransitions:
 
         assert len(alerts) == 0
 
+    @pytest.mark.asyncio
+    async def test_recovered_only_after_successful_parse(
+        self, adapter: NewsAdapter, alerts: list
+    ) -> None:
+        adapter._session = _make_rss_session(status=503)
+        await adapter._poll_rss()
+
+        adapter._session = _make_rss_session(body=b"<html>not a feed</html>")
+        await adapter._poll_rss()
+
+        assert _alert_types(alerts) == ["NEWS_SOURCE_DOWN"]
+
 
 class TestNewsAdapterLifecycle:
     @pytest.mark.asyncio
@@ -363,6 +375,7 @@ class TestUntrustedBody:
 
         await _poll_server(feed_server, "/file", events, alerts)
 
+        assert feed_server.hits == ["/file"]
         assert events == []
 
     @pytest.mark.asyncio
@@ -507,18 +520,4 @@ class TestNotAFeed:
             await adapter._poll_rss()
 
         assert events == []
-        assert _alert_types(alerts) == ["NEWS_SOURCE_DOWN"]
-
-
-class TestRecoveredAfterParse:
-    @pytest.mark.asyncio
-    async def test_recovered_only_after_successful_parse(
-        self, adapter: NewsAdapter, alerts: list
-    ) -> None:
-        adapter._session = _make_rss_session(status=503)
-        await adapter._poll_rss()
-
-        adapter._session = _make_rss_session(body=b"<html>not a feed</html>")
-        await adapter._poll_rss()
-
         assert _alert_types(alerts) == ["NEWS_SOURCE_DOWN"]
