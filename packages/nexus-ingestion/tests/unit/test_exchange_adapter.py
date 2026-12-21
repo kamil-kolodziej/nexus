@@ -7,6 +7,7 @@ read-only access, and malformed payload handling.
 from __future__ import annotations
 
 import inspect
+import json
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -73,6 +74,53 @@ class TestOrderBookNormalization:
         ob = {"bids": [], "asks": [], "timestamp": int(time.time() * 1000)}
         event = adapter._normalize_order_book("BTC/USDT", ob)
         assert event is None
+
+    def test_payload_not_affected_by_later_book_updates(self, adapter: ExchangeAdapter) -> None:
+        from ccxt.async_support.base.ws.order_book import OrderBook
+
+        book = OrderBook(
+            {"bids": [[100.0, 1.0]], "asks": [[101.0, 1.0]], "timestamp": int(time.time() * 1000)}
+        )
+        event = adapter._normalize_order_book("BTC/USDT", book)
+        assert event is not None
+        serialised_first = json.dumps(event.payload)
+
+        book["bids"].storeArray([100.0, 9.0])
+        book["asks"].storeArray([101.0, 7.0])
+
+        assert event.payload["bids"] == [[100.0, 1.0]]
+        assert event.payload["asks"] == [[101.0, 1.0]]
+        assert json.dumps(event.payload) == serialised_first
+
+    def test_levels_are_plain_two_element_float_lists(self, adapter: ExchangeAdapter) -> None:
+        ob = {"bids": [[1, 2, 99]], "asks": [[3, 4, 98]], "timestamp": int(time.time() * 1000)}
+        event = adapter._normalize_order_book("BTC/USDT", ob)
+        assert event is not None
+        assert event.payload["bids"] == [[1.0, 2.0]]
+        assert event.payload["asks"] == [[3.0, 4.0]]
+        for level in event.payload["bids"] + event.payload["asks"]:
+            assert type(level) is list
+            assert len(level) == 2
+            assert type(level[0]) is float
+            assert type(level[1]) is float
+
+    def test_malformed_level_marks_book_malformed(self, adapter: ExchangeAdapter) -> None:
+        ob = {"bids": [[100.0]], "asks": [[101.0, 1.0]], "timestamp": int(time.time() * 1000)}
+        event = adapter._normalize_order_book("BTC/USDT", ob)
+        assert event is None
+        assert adapter._malformed_count == 1
+
+    def test_only_top_ten_levels_kept(self, adapter: ExchangeAdapter) -> None:
+        ob = {
+            "bids": [[100.0 - i, 1.0] for i in range(15)],
+            "asks": [[101.0 + i, 1.0] for i in range(15)],
+            "timestamp": int(time.time() * 1000),
+        }
+        event = adapter._normalize_order_book("BTC/USDT", ob)
+        assert event is not None
+        assert len(event.payload["bids"]) == 10
+        assert len(event.payload["asks"]) == 10
+        assert event.payload["depth"] == 10
 
 
 class TestTradeNormalization:

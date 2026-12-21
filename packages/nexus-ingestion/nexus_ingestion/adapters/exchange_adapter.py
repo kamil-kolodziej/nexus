@@ -208,8 +208,10 @@ class ExchangeAdapter(BaseAdapter):
     def _normalize_order_book(self, asset: str, ob: dict[str, Any]) -> MarketEvent | None:
         """Normalize ccxt order book to MarketEvent."""
         try:
-            bids = ob.get("bids", [])[:10]
-            asks = ob.get("asks", [])[:10]
+            # Copy into plain [price, size] lists: ccxt updates its levels in place, and the
+            # event is serialised later than it is created.
+            bids = [[float(price), float(size)] for price, size, *_ in ob.get("bids", [])[:10]]
+            asks = [[float(price), float(size)] for price, size, *_ in ob.get("asks", [])[:10]]
             depth = len(bids)
 
             if not bids and not asks:
