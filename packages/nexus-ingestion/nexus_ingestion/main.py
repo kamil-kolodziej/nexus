@@ -35,7 +35,9 @@ async def run() -> None:
     service = IngestionService(config)
 
     # Create Redis connection
-    redis = await create_redis_client(config.redis_url, socket_timeout=5.0, max_retries=1)
+    redis = await create_redis_client(
+        config.redis_url.get_secret_value(), socket_timeout=5.0, max_retries=1
+    )
 
     # Create publishers
     market_publisher = RedisPublisher(
@@ -59,7 +61,7 @@ async def run() -> None:
 
     # Create TimescaleDB writer
     writer = TimescaleWriter(
-        config.timescaledb_dsn,
+        config.timescaledb_dsn.get_secret_value(),
         batch_size=config.batch_size,
         flush_interval=config.flush_interval,
         queue_maxsize=config.queue_maxsize,

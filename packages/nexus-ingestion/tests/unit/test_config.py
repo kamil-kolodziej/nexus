@@ -123,7 +123,7 @@ def test_toml_all_sections_map_correctly(monkeypatch: pytest.MonkeyPatch) -> Non
     assert c.subscribed_assets == ["ETH/USDT"]
 
     # redis
-    assert c.redis_url == "redis://redis-host:6380"
+    assert c.redis_url.get_secret_value() == "redis://redis-host:6380"
     assert c.redis_buffer_max == 500
     assert c.market_events_stream == "test:market"
     assert c.news_events_stream == "test:news"
@@ -133,7 +133,7 @@ def test_toml_all_sections_map_correctly(monkeypatch: pytest.MonkeyPatch) -> Non
     assert c.health_events_maxlen == 1000
 
     # timescaledb
-    assert c.timescaledb_dsn == "postgresql://user:pass@db:5433/testdb"
+    assert c.timescaledb_dsn.get_secret_value() == "postgresql://user:pass@db:5433/testdb"
     assert c.batch_size == 100
     assert c.flush_interval == 2.5
     assert c.queue_maxsize == 1000
@@ -152,3 +152,18 @@ def test_toml_all_sections_map_correctly(monkeypatch: pytest.MonkeyPatch) -> Non
     assert c.max_restart_attempts == 5
     assert c.restart_backoff_base == 2.0
     assert c.restart_backoff_max == 30.0
+
+
+def test_repr_hides_dsn_and_redis_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`repr` of the config shows neither the database password nor a Redis password."""
+    monkeypatch.setenv("NEXUS_CONFIG_FILE", "/nonexistent/config.toml")
+    monkeypatch.delenv("NEXUS_TIMESCALEDB_DSN", raising=False)
+    monkeypatch.setenv(
+        "NEXUS_REDIS_URL",
+        "redis://:topsecret@redis:6379",  # pragma: allowlist secret
+    )
+
+    text = repr(IngestionConfig())
+
+    assert "nexus_dev" not in text
+    assert "topsecret" not in text

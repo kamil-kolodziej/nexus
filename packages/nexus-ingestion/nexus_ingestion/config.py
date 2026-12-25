@@ -46,7 +46,7 @@ class IngestionConfig(BaseSettings):
     subscribed_assets: list[str] = Field(default=["BTC/USDT"])
 
     # Redis
-    redis_url: str = "redis://localhost:6379"
+    redis_url: SecretStr = SecretStr("redis://localhost:6379")
     redis_buffer_max: int = 10000
     market_events_stream: str = "nexus:market-events"
     news_events_stream: str = "nexus:news-events"
@@ -56,7 +56,9 @@ class IngestionConfig(BaseSettings):
     health_events_maxlen: int = 5000
 
     # TimescaleDB
-    timescaledb_dsn: str = "postgresql://nexus:nexus_dev@localhost:5432/nexus"
+    timescaledb_dsn: SecretStr = SecretStr(
+        "postgresql://nexus:nexus_dev@localhost:5432/nexus"  # pragma: allowlist secret
+    )
     batch_size: int = 500
     flush_interval: float = 5.0
     queue_maxsize: int = 50000
