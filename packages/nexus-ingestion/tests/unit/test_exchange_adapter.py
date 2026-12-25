@@ -6,11 +6,13 @@ read-only access, and malformed payload handling.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import ccxt
 import pytest
 from nexus_common.schemas.enums import AdapterStatus, EventType
 from nexus_common.schemas.market_event import MarketEvent
@@ -304,29 +306,75 @@ class TestMalformedPayloadHandling:
 # --- US2: Reconnection Tests (T031) ---
 
 
+class _FlakyExchange:
+    """Stands in for ccxt.pro: the first watch_ticker call fails, the other streams stay idle."""
+
+    def __init__(self) -> None:
+        self.ticker_calls = 0
+        self._closed = asyncio.Event()
+
+    async def watch_ticker(self, asset: str) -> dict:
+        self.ticker_calls += 1
+        if self.ticker_calls == 1:
+            raise ccxt.NetworkError("down")
+        await asyncio.sleep(0.01)  # a fake that never yields would starve the event loop
+        return {
+            "bid": 100.0,
+            "ask": 101.0,
+            "last": 100.5,
+            "baseVolume": 1.0,
+            "timestamp": int(time.time() * 1000),
+        }
+
+    async def watch_order_book(self, asset: str) -> dict:
+        await self._closed.wait()
+        return {}
+
+    async def watch_trades(self, asset: str) -> list:
+        await self._closed.wait()
+        return []
+
+    async def watch_ohlcv(self, asset: str, timeframe: str) -> list:
+        await self._closed.wait()
+        return []
+
+    async def close(self) -> None:
+        self._closed.set()
+
+
 class TestReconnectionStateTransitions:
     """US2: Adapter state transitions and health alert emission on reconnection."""
 
     @pytest.mark.asyncio
-    async def test_connected_to_reconnecting_on_network_error(self) -> None:
-        alerts: list = []
+    async def test_network_error_reconnect(self) -> None:
+        """A NetworkError from a watch call reports reconnecting, the next success recovery."""
+        transitions: list[tuple[str, AdapterStatus]] = []
         adapter = ExchangeAdapter(
             "binance",
-            sandbox=True,
+            assets=["BTC/USDT"],
             timestamp_tolerance=120,
-            health_callback=lambda a: alerts.append(a),
+            health_callback=lambda a: transitions.append((a.alert_type, adapter.status)),
         )
+        exchange = _FlakyExchange()
+        adapter._exchange = exchange
+        adapter._get_reconnect_delay = lambda attempt: 0.0  # no real backoff
         assert adapter.status == AdapterStatus.CONNECTED
 
-        # Simulate NetworkError handling
+        task = asyncio.create_task(adapter.run())
+        try:
+            async with asyncio.timeout(2):
+                while exchange.ticker_calls < 2:
+                    await asyncio.sleep(0.01)
+                await asyncio.sleep(0.05)
+        finally:
+            await adapter.stop()
+            await asyncio.wait_for(task, 2)
 
-        mock_error = MagicMock()
-        mock_error.__class__.__name__ = "NetworkError"
-
-        # Use the adapter's handle_watch_error directly with a simulated error
-        adapter.status = AdapterStatus.CONNECTED
-        await adapter._transition_to_reconnecting()
-        assert adapter.status == AdapterStatus.RECONNECTING
+        assert transitions == [
+            ("ADAPTER_RECONNECTING", AdapterStatus.RECONNECTING),
+            ("ADAPTER_RECOVERED", AdapterStatus.CONNECTED),
+        ]
+        assert adapter.status == AdapterStatus.CONNECTED
 
     @pytest.mark.asyncio
     async def test_reconnecting_to_down_after_max_attempts(self) -> None:
