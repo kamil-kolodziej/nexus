@@ -49,6 +49,30 @@ def _make_pool(copy_mock: AsyncMock) -> MagicMock:
     return pool
 
 
+async def _batch_sizes_from_loop(writer: BatchWriter, events: int, run_for: float) -> list[int]:
+    """Run the writer loop on `events` queued events and return the size of each COPY.
+
+    The sizes are taken while the loop is still running: cancelling it writes whatever it
+    holds, which would hide a batch that the loop itself never wrote.
+    """
+    copy = AsyncMock()
+    writer._pool = _make_pool(copy)
+    writer._running = True
+    for i in range(events):
+        writer.enqueue(_event(i))
+
+    task = asyncio.create_task(writer._writer_loop())
+    await asyncio.sleep(run_for)
+    sizes = [len(c.kwargs["records"]) for c in copy.await_args_list]
+    writer._running = False
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    return sizes
+
+
 class TestEnqueue:
     def test_enqueue_returns_true(self) -> None:
         writer = _writer(queue_maxsize=10)
@@ -147,8 +171,10 @@ class TestWriteBatch:
         assert sleeps == [2]
 
     async def test_exhausts_retries_emits_persistence_error_alert(self, monkeypatch) -> None:
-        async def fake_sleep(_n: float) -> None:
-            return
+        sleeps: list[float] = []
+
+        async def fake_sleep(n: float) -> None:
+            sleeps.append(n)
 
         monkeypatch.setattr(bw_module.asyncio, "sleep", fake_sleep)
 
@@ -165,6 +191,7 @@ class TestWriteBatch:
 
         # 1 initial + 3 retries = 4 attempts.
         assert copy.await_count == 4
+        assert sleeps == [2, 4, 8]
         assert len(captured) == 1
         alert = captured[0]
         assert alert.alert_type == "PERSISTENCE_ERROR"
@@ -287,44 +314,27 @@ class TestStartStop:
 
 
 class TestWriterLoop:
-    async def test_loop_flushes_when_batch_size_hit(self) -> None:
-        copy = AsyncMock()
+    async def test_batch_never_exceeds_batch_size(self) -> None:
         writer = _writer(batch_size=2, flush_interval=10.0)
-        writer._pool = _make_pool(copy)
-        writer._running = True
-        writer.enqueue(_event(0))
-        writer.enqueue(_event(1))
 
-        loop_task = asyncio.create_task(writer._writer_loop())
-        await asyncio.sleep(0.05)
-        writer._running = False
-        loop_task.cancel()
-        try:
-            await loop_task
-        except asyncio.CancelledError:
-            pass
+        sizes = await _batch_sizes_from_loop(writer, events=5, run_for=0.2)
 
-        copy.assert_awaited()
-        assert len(copy.await_args.kwargs["records"]) == 2
+        assert sum(sizes) == 5
+        assert max(sizes) <= 2
 
-    async def test_loop_flushes_on_timeout(self) -> None:
-        copy = AsyncMock()
-        writer = _writer(batch_size=100, flush_interval=0.02)
-        writer._pool = _make_pool(copy)
-        writer._running = True
-        writer.enqueue(_event())
+    async def test_full_batch_written_before_flush_interval(self) -> None:
+        writer = _writer(batch_size=3, flush_interval=10.0)
 
-        loop_task = asyncio.create_task(writer._writer_loop())
-        await asyncio.sleep(0.1)
-        writer._running = False
-        loop_task.cancel()
-        try:
-            await loop_task
-        except asyncio.CancelledError:
-            pass
+        sizes = await _batch_sizes_from_loop(writer, events=3, run_for=0.2)
 
-        copy.assert_awaited()
-        assert len(copy.await_args.kwargs["records"]) == 1
+        assert sizes == [3]
+
+    async def test_partial_batch_written_after_flush_interval(self) -> None:
+        writer = _writer(batch_size=100, flush_interval=0.05)
+
+        sizes = await _batch_sizes_from_loop(writer, events=1, run_for=0.3)
+
+        assert sizes == [1]
 
     async def test_loop_recovers_from_unexpected_error(self, monkeypatch) -> None:
         # Force the inner await asyncio.wait_for() to raise something other than
