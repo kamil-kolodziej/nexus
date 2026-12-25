@@ -25,8 +25,10 @@ RUN uv sync --locked --no-dev --no-editable --package nexus-ingestion
 
 FROM python:3.12-slim
 
+# The services run from /opt/venv; the base image's pip is unused and only adds CVEs.
 RUN groupadd --system nexus \
-    && useradd --system --gid nexus --create-home --shell /usr/sbin/nologin nexus
+    && useradd --system --gid nexus --create-home --shell /usr/sbin/nologin nexus \
+    && python -m pip uninstall --yes --root-user-action=ignore pip
 
 COPY --from=builder /opt/venv /opt/venv
 
