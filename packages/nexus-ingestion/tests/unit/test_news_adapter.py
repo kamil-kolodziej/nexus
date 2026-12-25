@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
 import pytest
 import structlog
 from aiohttp import web
@@ -26,6 +27,7 @@ from nexus_ingestion.adapters.news_adapter import (
     _strip_invalid_char_refs,
 )
 from nexus_ingestion.config import NewsSourceType
+from structlog.testing import capture_logs
 
 
 @pytest.fixture
@@ -430,49 +432,48 @@ class TestDedup:
     async def test_lru_eviction_allows_reemit_after_cap(
         self, adapter: NewsAdapter, events: list
     ) -> None:
-        """Once the cap is exceeded, the oldest URL is evicted and may be re-emitted."""
+        """Past the cap the oldest inserted URL is evicted (FIFO) and may be emitted again."""
         adapter._seen_urls_max = 2
-
-        # Fill to cap with two different URLs
-        adapter._seen_urls["https://example.com/old1"] = None
-        adapter._seen_urls["https://example.com/old2"] = None
-
-        # A third entry triggers eviction of old1 (oldest)
-        feed = MagicMock()
-        feed.entries = [_make_rss_entry(link="https://example.com/new")]
         adapter._session = _make_rss_session()
+        a, b, c = (f"https://example.com/{name}" for name in "abc")
+        polls = []
+        for urls in ([a, b, c], [a], [c]):
+            feed = MagicMock()
+            feed.entries = [_make_rss_entry(link=url) for url in urls]
+            polls.append(feed)
 
-        with patch("nexus_ingestion.adapters.news_adapter.feedparser.parse", return_value=feed):
-            await adapter._poll_rss()
+        with patch("nexus_ingestion.adapters.news_adapter.feedparser.parse", side_effect=polls):
+            for _ in polls:
+                await adapter._poll_rss()
 
-        assert len(adapter._seen_urls) == 2
-        assert "https://example.com/old1" not in adapter._seen_urls
-        assert "https://example.com/new" in adapter._seen_urls
+        # a was evicted by c and comes back; c is still remembered.
+        assert [e.payload["url"] for e in events] == [a, b, c, a]
+        assert list(adapter._seen_urls) == [c, a]
 
 
 class TestHTTPFailureHandling:
     @pytest.mark.asyncio
     async def test_http_error_emits_alert(self, adapter: NewsAdapter, alerts: list) -> None:
-        mock_session = AsyncMock()
-        mock_resp = AsyncMock()
-        mock_resp.status = 503
-        mock_session.get.return_value.__aenter__ = AsyncMock(return_value=mock_resp)
-        mock_session.get.return_value.__aexit__ = AsyncMock(return_value=False)
-        adapter._session = mock_session
+        adapter._session = _make_rss_session(status=503)
 
-        await adapter._poll_rss()
-        assert len(alerts) == 1
-        assert alerts[0].alert_type == "NEWS_SOURCE_DOWN"
+        with capture_logs() as logs:
+            await adapter._poll_rss()
+
+        assert _alert_types(alerts) == ["NEWS_SOURCE_DOWN"]
+        assert any(log["event"] == "rss_fetch_failed" and log["status"] == 503 for log in logs)
+        assert not any(log["event"] == "rss_fetch_error" for log in logs)
 
     @pytest.mark.asyncio
     async def test_connection_error_emits_alert(self, adapter: NewsAdapter, alerts: list) -> None:
-        mock_session = AsyncMock()
-        mock_session.get.side_effect = Exception("Connection refused")
-        adapter._session = mock_session
+        session = MagicMock()
+        session.get.side_effect = aiohttp.ClientConnectionError("refused")
+        adapter._session = session
 
-        await adapter._poll_rss()
-        assert len(alerts) == 1
-        assert alerts[0].alert_type == "NEWS_SOURCE_DOWN"
+        with capture_logs() as logs:
+            await adapter._poll_rss()
+
+        assert _alert_types(alerts) == ["NEWS_SOURCE_DOWN"]
+        assert any(log["event"] == "rss_fetch_error" and "refused" in log["error"] for log in logs)
 
 
 class TestAlertTransitions:
