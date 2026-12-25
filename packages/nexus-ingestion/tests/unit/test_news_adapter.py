@@ -5,8 +5,10 @@ Tests RSS normalization, HTTP failure handling, dedup, and NEWS_SOURCE_DOWN aler
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import traceback
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -567,6 +569,81 @@ class TestLogging:
         for record in logs:
             assert not any("ABC123" in str(value) for value in record.values()), record
             assert record["source_name"] == "feed"
+
+    @pytest.mark.asyncio
+    async def test_fetch_error_log_names_the_exception_type_not_its_text(self) -> None:
+        """aiohttp's message for a URL without a scheme is the URL itself."""
+        adapter = NewsAdapter("feed", "news.example/rss?apikey=ABC123")  # pragma: allowlist secret
+        with structlog.testing.capture_logs() as logs:
+            await adapter.connect()
+            await adapter._poll_rss()
+            await adapter.stop()
+
+        (record,) = [r for r in logs if r["event"] == "rss_fetch_error"]
+        assert not any("ABC123" in str(value) for value in record.values()), record
+        assert record["error_type"] == "InvalidUrlClientError"
+
+    @pytest.mark.asyncio
+    async def test_fetch_error_log_keeps_the_exception_status(self) -> None:
+        """aiohttp's message for a malformed response quotes the URL; its status is kept."""
+
+        async def garbage(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(b"garbage\r\n\r\n")
+            await writer.drain()
+            writer.close()
+
+        server = await asyncio.start_server(garbage, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        adapter = NewsAdapter("feed", f"http://127.0.0.1:{port}/rss?apikey=ABC123")
+        with structlog.testing.capture_logs() as logs:
+            await adapter.connect()
+            await adapter._poll_rss()
+            await adapter.stop()
+        server.close()
+
+        (record,) = [r for r in logs if r["event"] == "rss_fetch_error"]
+        assert not any("ABC123" in str(value) for value in record.values()), record
+        assert (record["error_type"], record["status"]) == ("ClientResponseError", 400)
+
+    @pytest.mark.asyncio
+    async def test_alert_failure_traceback_does_not_quote_the_fetch_error(self) -> None:
+        """A failing alert publisher logs a traceback, and that includes the handled exception."""
+        tracebacks: list[str] = []
+
+        def failing_publish(alert: HealthAlert) -> None:
+            try:
+                raise ConnectionError("redis down")
+            except ConnectionError:
+                tracebacks.append(traceback.format_exc())
+
+        adapter = NewsAdapter(
+            "feed",
+            "news.example/rss?apikey=ABC123",  # pragma: allowlist secret
+            health_callback=failing_publish,
+        )
+        await adapter.connect()
+        await adapter._poll_rss()
+        await adapter.stop()
+
+        (text,) = tracebacks
+        assert "redis down" in text
+        assert "ABC123" not in text
+
+    @pytest.mark.asyncio
+    async def test_parse_error_log_names_the_exception_type_not_its_text(self) -> None:
+        with structlog.testing.capture_logs() as logs:
+            adapter = NewsAdapter("feed", "https://news.example/rss")
+            adapter._session = _make_rss_session()
+            with patch(
+                "nexus_ingestion.adapters.news_adapter.feedparser.parse",
+                side_effect=ValueError("ABC123"),
+            ):
+                await adapter._poll_rss()
+
+        (record,) = [r for r in logs if r["event"] == "rss_parse_error"]
+        assert not any("ABC123" in str(value) for value in record.values()), record
+        assert record["error_type"] == "ValueError"
 
 
 _RSS_TEMPLATE = (

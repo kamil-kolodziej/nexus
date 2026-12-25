@@ -61,6 +61,18 @@ async def _read_limited(resp: aiohttp.ClientResponse, limit: int) -> bytes:
     return b"".join(chunks)
 
 
+def _error_fields(exc: Exception) -> dict[str, Any]:
+    """Log fields for a failed fetch or parse: the exception type, never its text.
+
+    aiohttp puts the requested URL into several of its messages, and a feed URL can carry a token.
+    """
+    fields: dict[str, Any] = {"error_type": type(exc).__name__}
+    status = getattr(exc, "status", None)
+    if status:
+        fields["status"] = status
+    return fields
+
+
 def _xml_char_ok(cp: int) -> bool:
     """Whether a code point is a legal XML 1.0 character."""
     return (
@@ -200,6 +212,9 @@ class NewsAdapter(BaseAdapter):
     async def _poll_rss(self) -> None:
         """Fetch and parse an RSS feed."""
         assert self._session is not None
+        # A failure is reported after leaving the `except` block: an error raised while publishing
+        # the alert would otherwise be chained to this one, and its traceback would quote the URL.
+        failure: Exception | None = None
         try:
             async with self._session.get(
                 self._source_url, timeout=aiohttp.ClientTimeout(total=30)
@@ -214,7 +229,11 @@ class NewsAdapter(BaseAdapter):
                 raw = await _read_limited(resp, self._max_feed_bytes)
                 content_type = resp.headers.get("Content-Type", "")
         except Exception as e:
-            self._logger.warning("rss_fetch_error", source_name=self._source_name, error=str(e))
+            failure = e
+        if failure is not None:
+            self._logger.warning(
+                "rss_fetch_error", source_name=self._source_name, **_error_fields(failure)
+            )
             self.record_error()
             await self._emit_source_down_alert()
             return
@@ -229,7 +248,11 @@ class NewsAdapter(BaseAdapter):
                 response_headers={"content-type": content_type},
             )
         except Exception as e:
-            self._logger.warning("rss_parse_error", source_name=self._source_name, error=str(e))
+            failure = e
+        if failure is not None:
+            self._logger.warning(
+                "rss_parse_error", source_name=self._source_name, **_error_fields(failure)
+            )
             self.record_error()
             await self._emit_source_down_alert()
             return
