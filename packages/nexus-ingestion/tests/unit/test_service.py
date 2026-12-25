@@ -99,19 +99,31 @@ class TestAdapterStoppedBeforeRestart:
 class TestRestartCountReset:
     async def test_restart_count_resets_after_normal_completion(self) -> None:
         """A normally-completing adapter resets its restart counter to 0."""
-        service = IngestionService(_make_config())
+        service = IngestionService(
+            _make_config(restart_backoff_base=0.001, restart_backoff_max=0.01)
+        )
         adapter = _make_adapter()
-        # First run raises, second run completes normally
-        adapter.run.side_effect = [RuntimeError("boom"), None]
+        counts_at_run: list[int] = []
+
+        async def run() -> None:
+            """Fail the first time, complete normally after the restart."""
+            counts_at_run.append(service._restart_counts["test:exchange"])
+            if len(counts_at_run) == 1:
+                raise RuntimeError("boom")
+
+        adapter.run.side_effect = run
         service.register_adapter(adapter)
         service._restart_counts["test:exchange"] = 2  # simulate prior failures
 
         await service.start()
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
+        async with asyncio.timeout(2):
+            while adapter.run.await_count < 2:
+                await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)  # let the done callback run
 
-        # After the failure the count increments
-        assert service._restart_counts["test:exchange"] == 3
+        # The failure counted as the third attempt; the normal completion cleared it.
+        assert counts_at_run == [2, 3]
+        assert service._restart_counts["test:exchange"] == 0
 
         await service.stop()
 
