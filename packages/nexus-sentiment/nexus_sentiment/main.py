@@ -63,7 +63,9 @@ async def run() -> None:
         sys.exit(1)
 
     # Create Redis connection
-    redis = await create_redis_client(config.redis_url, socket_timeout=config.redis_socket_timeout)
+    redis = await create_redis_client(
+        config.redis_url.get_secret_value(), socket_timeout=config.redis_socket_timeout
+    )
 
     # Create publishers
     redis_publisher = RedisPublisher(
@@ -81,7 +83,7 @@ async def run() -> None:
     timescale_writer = None
     try:
         timescale_writer = TimescaleWriter(
-            config.timescaledb_dsn,
+            config.timescaledb_dsn.get_secret_value(),
             batch_size=config.batch_size,
             flush_interval=config.flush_interval,
             health_callback=health_publisher.publish,

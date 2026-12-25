@@ -15,7 +15,7 @@ class TestSentimentConfig:
 
         config = SentimentConfig()
         assert config.processor_type == "vader"
-        assert config.redis_url == "redis://localhost:6379"
+        assert config.redis_url.get_secret_value() == "redis://localhost:6379"
         assert config.input_stream == "nexus:news-events"
         assert config.output_stream == "nexus:sentiment-events"
         assert config.health_port == 8081
@@ -77,7 +77,7 @@ url = "redis://custom:6380"
         from nexus_sentiment.config import SentimentConfig
 
         config = SentimentConfig()
-        assert config.redis_url == "redis://custom:6380"
+        assert config.redis_url.get_secret_value() == "redis://custom:6380"
 
     def test_timescaledb_dsn_from_section(self, monkeypatch, tmp_path):
         toml_content = """
@@ -91,7 +91,7 @@ dsn = "postgresql://tsdb:5432/nexus"
         from nexus_sentiment.config import SentimentConfig
 
         config = SentimentConfig()
-        assert config.timescaledb_dsn == "postgresql://tsdb:5432/nexus"
+        assert config.timescaledb_dsn.get_secret_value() == "postgresql://tsdb:5432/nexus"
 
 
 class TestRedisTimeouts:
@@ -136,3 +136,19 @@ class TestTextLimit:
 
         with pytest.raises(ValidationError, match="max_text_chars"):
             SentimentConfig(max_text_chars=max_text_chars)
+
+
+class TestSecrets:
+    def test_repr_hides_dsn_and_redis_url(self, monkeypatch):
+        monkeypatch.setenv("NEXUS_CONFIG_FILE", "/nonexistent/config.toml")
+        monkeypatch.delenv("NEXUS_TIMESCALEDB_DSN", raising=False)
+        monkeypatch.setenv(
+            "NEXUS_REDIS_URL",
+            "redis://:topsecret@redis:6379",  # pragma: allowlist secret
+        )
+        from nexus_sentiment.config import SentimentConfig
+
+        text = repr(SentimentConfig())
+
+        assert "nexus_dev" not in text
+        assert "topsecret" not in text

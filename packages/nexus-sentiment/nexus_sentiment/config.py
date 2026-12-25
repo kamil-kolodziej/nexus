@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 try:
@@ -27,7 +27,7 @@ class SentimentConfig(BaseSettings):
     processor_type: str = "vader"
 
     # Redis
-    redis_url: str = "redis://localhost:6379"
+    redis_url: SecretStr = SecretStr("redis://localhost:6379")
     input_stream: str = "nexus:news-events"
     output_stream: str = "nexus:sentiment-events"
     health_stream: str = "nexus:sentiment-health-events"
@@ -49,7 +49,9 @@ class SentimentConfig(BaseSettings):
     max_text_chars: int = Field(default=4000, gt=0)
 
     # TimescaleDB
-    timescaledb_dsn: str = "postgresql://nexus:nexus_dev@localhost:5432/nexus"
+    timescaledb_dsn: SecretStr = SecretStr(
+        "postgresql://nexus:nexus_dev@localhost:5432/nexus"  # pragma: allowlist secret
+    )
     batch_size: int = 500
     flush_interval: float = 5.0
 
