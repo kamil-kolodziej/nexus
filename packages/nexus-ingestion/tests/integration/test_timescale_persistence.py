@@ -112,23 +112,28 @@ class TestTimescaleDBPersistence:
 
     @pytest.mark.asyncio
     async def test_large_batch_triggers_flush(self, dsn: str, setup_schema) -> None:
-        writer = TimescaleWriter(dsn, batch_size=5, flush_interval=60.0)
-        await writer.start()
-
-        # Enqueue exactly batch_size events — should trigger flush
-        for i in range(5):
-            writer.enqueue(_make_event(i + 10))
-
-        await asyncio.sleep(1.0)
-        await writer.stop()
-
         import asyncpg
 
+        writer = TimescaleWriter(dsn, batch_size=5, flush_interval=60.0)
         conn = await asyncpg.connect(dsn)
         try:
-            count = await conn.fetchval(
-                "SELECT COUNT(*) FROM market_events WHERE (payload->>'volume_24h')::float >= 10"
-            )
-            assert count == 5
+            await writer.start()
+            try:
+                # Enqueue exactly batch_size events — should trigger flush
+                for i in range(5):
+                    writer.enqueue(_make_event(i + 10))
+
+                # Query while the writer is running: stop() would flush the rows itself, and
+                # the 60 s interval is too long to be the trigger.
+                query = (
+                    "SELECT COUNT(*) FROM market_events WHERE (payload->>'volume_24h')::float >= 10"
+                )
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + 5.0
+                while (count := await conn.fetchval(query)) < 5 and loop.time() < deadline:
+                    await asyncio.sleep(0.05)
+                assert count == 5
+            finally:
+                await writer.stop()
         finally:
             await conn.close()
