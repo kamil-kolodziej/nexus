@@ -473,7 +473,10 @@ class TestHTTPFailureHandling:
             await adapter._poll_rss()
 
         assert _alert_types(alerts) == ["NEWS_SOURCE_DOWN"]
-        assert any(log["event"] == "rss_fetch_error" and "refused" in log["error"] for log in logs)
+        assert any(
+            log["event"] == "rss_fetch_error" and log["error_type"] == "ClientConnectionError"
+            for log in logs
+        )
 
 
 class TestAlertTransitions:
