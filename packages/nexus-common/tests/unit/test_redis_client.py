@@ -74,6 +74,18 @@ class TestSanitizeUrl:
         assert "localhost" in result
         # Should not raise
 
+    def test_query_string_removed(self) -> None:
+        url = "redis://h:6379/0?username=u&password=s3cret"  # pragma: allowlist secret
+        assert _sanitize_url(url) == "redis://h:6379/0"
+
+    def test_fragment_removed(self) -> None:
+        url = "redis://h:6379/0#s3cret"
+        assert _sanitize_url(url) == "redis://h:6379/0"
+
+    def test_ipv6_host_keeps_brackets(self) -> None:
+        url = "redis://:pw@[::1]:6379/0"  # pragma: allowlist secret
+        assert _sanitize_url(url) == "redis://[::1]:6379/0"
+
 
 class TestCreateRedisClient:
     @pytest.mark.asyncio

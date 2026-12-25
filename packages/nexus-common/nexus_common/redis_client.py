@@ -13,11 +13,13 @@ logger = structlog.get_logger()
 
 
 def _sanitize_url(url: str) -> str:
-    """Strip credentials from a Redis URL for safe logging."""
+    """Keep only scheme, host:port and path of a Redis URL for safe logging.
+
+    Credentials can be in the authority part or in the query string; both are dropped.
+    """
     parsed = urlparse(url)
-    host = parsed.hostname or ""
-    netloc = f"{host}:{parsed.port}" if parsed.port else host
-    return urlunparse(parsed._replace(netloc=netloc))
+    hostport = parsed.netloc.rpartition("@")[2]  # drops user:password@, keeps [::1]:6379
+    return urlunparse((parsed.scheme, hostport, parsed.path, "", "", ""))
 
 
 async def create_redis_client(
