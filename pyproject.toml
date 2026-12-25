@@ -21,6 +21,11 @@ testpaths = [
     "packages/nexus-ingestion/tests",
     "packages/nexus-sentiment/tests",
 ]
+# A coroutine that is never awaited fails the test: the second filter is what catches it.
+filterwarnings = [
+    "error::RuntimeWarning",
+    "error::pytest.PytestUnraisableExceptionWarning",
+]
 
 [tool.ruff]
 target-version = "py312"
