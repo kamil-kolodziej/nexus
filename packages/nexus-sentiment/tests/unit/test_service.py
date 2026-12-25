@@ -7,9 +7,11 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import structlog
 from nexus_common.schemas.enums import EventType
 from nexus_common.schemas.market_event import MarketEvent, NewsArticle
 from nexus_sentiment.service import SentimentService
+from structlog.testing import capture_logs
 
 
 def _make_config(**overrides):
@@ -23,6 +25,7 @@ def _make_config(**overrides):
     config.block_timeout = overrides.get("block_timeout", 5000)
     config.active_assets = overrides.get("active_assets", ["BTC/USDT", "ETH/USDT"])
     config.max_fan_out = overrides.get("max_fan_out", 50)
+    config.max_text_chars = overrides.get("max_text_chars", 4000)
     config.pending_claim_threshold = overrides.get("pending_claim_threshold", 300)
     config.claim_sweep_interval = overrides.get("claim_sweep_interval", 60)
     return config
@@ -804,3 +807,62 @@ class TestSentimentServiceClaimSweep:
 
         assert attempts["n"] >= 1
         assert 5 in sleeps  # error-path sleep is 5s
+
+
+class TestSentimentServiceTextLimit:
+    """The text given to the model is cut at max_text_chars."""
+
+    @pytest.fixture(autouse=True)
+    def _uncached_logger(self, monkeypatch):
+        # configure_logging() in other tests caches the module logger, hiding it from capture_logs.
+        monkeypatch.setattr("nexus_sentiment.service.logger", structlog.get_logger())
+
+    async def test_overlong_text_is_truncated_before_inference(self):
+        svc = _make_service(config_overrides={"max_text_chars": 100})
+        headline = "h" * 500
+
+        await svc._process_message("msg-1", _make_news_event(headline=headline))
+
+        analyzed = svc._mock_proc.analyze.call_args.args[0]
+        assert analyzed == "h" * 100
+
+    async def test_truncation_is_logged(self):
+        svc = _make_service(config_overrides={"max_text_chars": 100})
+        fields = _make_news_event(headline="h" * 500, body_summary="", url="https://e.com/long")
+
+        with capture_logs() as logs:
+            await svc._process_message("msg-1", fields)
+
+        truncated = [e for e in logs if e["event"] == "article_text_truncated"]
+        assert truncated == [
+            {
+                "event": "article_text_truncated",
+                "log_level": "info",
+                "article_url": "https://e.com/long",
+                "original_chars": 500,
+                "max_chars": 100,
+            }
+        ]
+
+    @pytest.mark.parametrize("length", [99, 100])
+    async def test_text_at_limit_is_not_truncated(self, length):
+        svc = _make_service(config_overrides={"max_text_chars": 100})
+        headline = "h" * length
+        fields = _make_news_event(headline=headline, body_summary="")
+
+        with capture_logs() as logs:
+            await svc._process_message("msg-1", fields)
+
+        assert svc._mock_proc.analyze.call_args.args[0] == headline
+        assert [e for e in logs if e["event"] == "article_text_truncated"] == []
+
+    async def test_asset_extraction_sees_truncated_text(self):
+        extractor = MagicMock()
+        extractor.extract.side_effect = lambda text: ["ETH/USDT"] if "Ethereum" in text else []
+        svc = _make_service(asset_extractor=extractor, config_overrides={"max_text_chars": 100})
+        fields = _make_news_event(headline="h" * 200 + " Ethereum", related_assets=[])
+
+        await svc._process_message("msg-1", fields)
+
+        payload = json.loads(svc._mock_pub.publish.await_args.args[0]["payload"])
+        assert payload["asset"] is None

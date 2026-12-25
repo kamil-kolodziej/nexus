@@ -190,6 +190,15 @@ class SentimentService:
         else:
             combined_text = article.headline
 
+        if len(combined_text) > self._config.max_text_chars:
+            logger.info(
+                "article_text_truncated",
+                article_url=article.url,
+                original_chars=len(combined_text),
+                max_chars=self._config.max_text_chars,
+            )
+            combined_text = combined_text[: self._config.max_text_chars].rstrip()
+
         # Edge case: empty text
         if not combined_text.strip():
             logger.warning("empty_article_text", article_url=article.url)

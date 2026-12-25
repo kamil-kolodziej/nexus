@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from nexus_sentiment.config import SentimentConfig
 from nexus_sentiment.processors.vader_processor import VaderProcessor
 
 
@@ -74,3 +77,14 @@ class TestVaderProcessor:
         proc = VaderProcessor()
         with pytest.raises(RuntimeError, match="not loaded"):
             proc.analyze("anything")
+
+    async def test_analyze_time_for_text_at_default_limit(self, processor):
+        """Text as long as the default max_text_chars is scored quickly."""
+        max_text_chars = SentimentConfig.model_fields["max_text_chars"].default
+        sentence = "Bitcoin rallies on strong demand today. "
+        text = (sentence * (max_text_chars // len(sentence) + 1))[:max_text_chars]
+
+        started = time.perf_counter()
+        processor.analyze(text)
+
+        assert time.perf_counter() - started < 1.0

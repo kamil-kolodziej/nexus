@@ -45,6 +45,9 @@ class SentimentConfig(BaseSettings):
     asset_dictionary_path: str = "data/asset_dictionary.yaml"
     max_fan_out: int = 50
 
+    # Inference
+    max_text_chars: int = Field(default=4000, gt=0)
+
     # TimescaleDB
     timescaledb_dsn: str = "postgresql://nexus:nexus_dev@localhost:5432/nexus"
     batch_size: int = 500
@@ -109,6 +112,7 @@ class SentimentConfig(BaseSettings):
                 "health_host": "health_host",
                 "health_port": "health_port",
                 "max_fan_out": "max_fan_out",
+                "max_text_chars": "max_text_chars",
                 "log_env": "log_env",
             }
             for key, target in sentiment_fields.items():

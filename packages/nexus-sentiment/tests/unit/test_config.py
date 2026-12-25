@@ -110,3 +110,29 @@ class TestRedisTimeouts:
 
         config = SentimentConfig(block_timeout=block_timeout)
         assert config.redis_socket_timeout > block_timeout / 1000
+
+
+class TestTextLimit:
+    def test_max_text_chars_default_and_toml(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("NEXUS_CONFIG_FILE", "/nonexistent/config.toml")
+        from nexus_sentiment.config import SentimentConfig
+
+        assert SentimentConfig().max_text_chars == 4000
+
+        config_file = tmp_path / "config.toml"
+        config_file.write_text("[sentiment]\nmax_text_chars = 250\n")
+        monkeypatch.setenv("NEXUS_CONFIG_FILE", str(config_file))
+
+        assert SentimentConfig().max_text_chars == 250
+
+        monkeypatch.setenv("NEXUS_MAX_TEXT_CHARS", "300")
+
+        assert SentimentConfig().max_text_chars == 300
+
+    @pytest.mark.parametrize("max_text_chars", [0, -1])
+    def test_max_text_chars_must_be_positive(self, monkeypatch, max_text_chars):
+        monkeypatch.setenv("NEXUS_CONFIG_FILE", "/nonexistent/config.toml")
+        from nexus_sentiment.config import SentimentConfig
+
+        with pytest.raises(ValidationError, match="max_text_chars"):
+            SentimentConfig(max_text_chars=max_text_chars)
