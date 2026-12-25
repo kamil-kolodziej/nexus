@@ -110,8 +110,10 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   Sentiment reads `[sentiment]`, falling back to `[redis] url` and `[timescaledb] dsn`.
 - **Secrets**: exchange keys only via `NEXUS_EXCHANGE_API_KEY` / `NEXUS_EXCHANGE_API_SECRET`, held as `SecretStr`;
   keys in TOML are ignored with a `toml_credentials_ignored` warning. Python never reads `.env`, only `docker compose`
-  does. Redis URLs are logged without credentials. Mark deliberate dev credentials `# pragma: allowlist secret`
-  (detect-secrets, `.secrets.baseline`).
+  does. The Redis URL and the database DSN are `SecretStr` too (`.get_secret_value()` where they are used). Redis URLs
+  are logged without credentials or query string. A feed URL can carry an API token, so never pass it to a log line: log
+  `source_name` (the text of an aiohttp exception, logged as `error`, can still quote the URL). Mark deliberate dev
+  credentials `# pragma: allowlist secret` (detect-secrets, `.secrets.baseline`).
 - **Tests** per package: `tests/unit/` (mocked), `tests/contract/` (syrupy), `tests/integration/` (testcontainers
   starts its own containers; the compose stack is not needed). `asyncio_mode = "auto"` and
   `--import-mode=importlib` are set in the root and package `pyproject.toml`. Ruff relaxes `S`, `B`, `ASYNC` in tests.

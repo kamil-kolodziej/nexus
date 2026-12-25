@@ -162,9 +162,7 @@ class NewsAdapter(BaseAdapter):
     async def connect(self) -> None:
         """Create the aiohttp client session."""
         self._session = aiohttp.ClientSession()
-        self._logger.info(
-            "news_adapter_connected", source_name=self._source_name, source_url=self._source_url
-        )
+        self._logger.info("news_adapter_connected", source_name=self._source_name)
 
     async def subscribe(self) -> None:
         """No subscription needed for polling adapter."""
@@ -208,7 +206,7 @@ class NewsAdapter(BaseAdapter):
             ) as resp:
                 if resp.status != 200:
                     self._logger.warning(
-                        "rss_fetch_failed", status=resp.status, url=self._source_url
+                        "rss_fetch_failed", status=resp.status, source_name=self._source_name
                     )
                     self.record_error()
                     await self._emit_source_down_alert()

@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import structlog
 from aiohttp import web
 from nexus_common.schemas.enums import EventType
 from nexus_common.schemas.health_alert import HealthAlert
@@ -546,6 +547,26 @@ class TestNewsAdapterLifecycle:
         assert adapter._session is not None
         await adapter.stop()
         assert adapter._session is None
+
+
+class TestLogging:
+    @pytest.mark.asyncio
+    async def test_logs_do_not_contain_feed_url(self) -> None:
+        """A feed URL can carry an API token, so no log record may contain it."""
+        with structlog.testing.capture_logs() as logs:
+            adapter = NewsAdapter(
+                "feed",
+                "https://news.example/rss?apikey=ABC123",  # pragma: allowlist secret
+            )
+            await adapter.connect()
+            await adapter.stop()
+            adapter._session = _make_rss_session(status=503)
+            await adapter._poll_rss()
+
+        assert [r["event"] for r in logs] == ["news_adapter_connected", "rss_fetch_failed"]
+        for record in logs:
+            assert not any("ABC123" in str(value) for value in record.values()), record
+            assert record["source_name"] == "feed"
 
 
 _RSS_TEMPLATE = (
