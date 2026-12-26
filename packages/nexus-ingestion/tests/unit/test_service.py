@@ -219,6 +219,27 @@ class TestMaxRestartAttempts:
         await service.stop()
 
 
+class TestRestartBackoff:
+    async def test_delay_stays_capped_after_many_attempts(self) -> None:
+        """With unlimited restarts the counter grows until 2**count does not fit in a float."""
+        service = IngestionService(_make_config(max_restart_attempts=0))
+        adapter = _make_adapter()
+        adapter.run.side_effect = RuntimeError("boom")
+        service.register_adapter(adapter)
+        service._restart_counts["test:exchange"] = 1024
+
+        with patch("nexus_ingestion.service.logger"):
+            await service.start()
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+
+        handle = service._restart_handles["test:exchange"]
+        delay = handle.when() - asyncio.get_running_loop().time()
+        assert 59.0 < delay <= 60.0  # restart_backoff_max
+
+        await service.stop()
+
+
 class TestCancelledTaskDoesNotRestart:
     async def test_cancelled_adapter_task_not_restarted(self) -> None:
         """A cancelled task (e.g. from stop()) must not schedule a restart."""

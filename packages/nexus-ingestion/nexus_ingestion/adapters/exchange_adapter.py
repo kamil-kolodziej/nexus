@@ -101,6 +101,7 @@ class ExchangeAdapter(BaseAdapter):
         """Main event loop — watch all configured streams concurrently."""
         self._running = True
         self._stopping = False
+        self._stream_reconnect_attempts.clear()
         tasks = []
         for asset in self._assets:
             tasks.append(
@@ -450,4 +451,5 @@ class ExchangeAdapter(BaseAdapter):
 
     def _get_reconnect_delay(self, attempt: int) -> float:
         """Calculate exponential backoff delay for reconnection."""
-        return float(min(1.0 * (2**attempt), 60.0))
+        # The exponent is capped: the attempt count is unbounded and 2.0**1024 overflows.
+        return float(min(2.0 ** min(attempt, 6), 60.0))

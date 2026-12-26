@@ -268,8 +268,9 @@ class IngestionService:
             return
 
         self._restart_counts[adapter_id] = count + 1
+        # The exponent is capped: with unlimited restarts, 2**count stops fitting in a float.
         delay = min(
-            self._config.restart_backoff_base * (2**count),
+            self._config.restart_backoff_base * (2 ** min(count, 62)),
             self._config.restart_backoff_max,
         )
         logger.info(

@@ -487,6 +487,21 @@ class TestReconnectionStateTransitions:
         assert delays[0] < delays[1] < delays[2]
         assert all(d <= 60.0 for d in delays)
 
+    def test_backoff_delay_stays_capped_after_many_attempts(self) -> None:
+        """2**1024 does not fit in a float: hours of network errors must not raise."""
+        adapter = ExchangeAdapter("binance", sandbox=True)
+        assert adapter._get_reconnect_delay(1024) == 60.0
+
+    @pytest.mark.asyncio
+    async def test_new_run_forgets_reconnect_attempts(self) -> None:
+        """A restarted adapter must not continue the backoff of the previous run."""
+        adapter = ExchangeAdapter("binance", sandbox=True, assets=[])
+        adapter._stream_reconnect_attempts["watch_ticker:BTC/USDT"] = 1024
+
+        await adapter.run()
+
+        assert adapter._stream_reconnect_attempts == {}
+
     @pytest.mark.asyncio
     async def test_only_recovered_stream_counter_is_cleared(self) -> None:
         """Counter for the recovering stream is removed; other streams are unaffected."""
