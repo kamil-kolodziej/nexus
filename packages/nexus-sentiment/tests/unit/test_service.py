@@ -927,6 +927,11 @@ def _claimable(svc, *entries, times_delivered=2, deleted=()):
     )
 
 
+async def _blocked_read(*_a, **_kw):
+    """An XREADGROUP on a stream without new messages."""
+    await asyncio.sleep(3600)
+
+
 def _events_named(logs, name):
     return [entry for entry in logs if entry["event"] == name]
 
@@ -1076,7 +1081,7 @@ class TestSentimentServiceSweepRescoring:
 
     async def test_sweep_runs_immediately_at_start(self):
         svc = _make_service(config_overrides={"claim_sweep_interval": 3600})
-        svc._mock_redis.xreadgroup = AsyncMock(side_effect=lambda *_a, **_kw: asyncio.sleep(3600))
+        svc._mock_redis.xreadgroup = AsyncMock(side_effect=_blocked_read)
         _claimable(svc)
 
         await svc.start()
@@ -1143,3 +1148,106 @@ class TestSentimentServiceSweepRescoring:
 
         assert svc._mock_proc.analyze.call_count == 2
         assert peak == 1
+
+
+class TestSentimentServiceGracefulStop:
+    """stop() lets the message in progress finish, within shutdown_timeout."""
+
+    @staticmethod
+    async def _start_with_one_message(svc, message_id="7-0"):
+        """Start the service; the consumer reads one message and then blocks."""
+        reads = iter([[("nexus:news-events", [(message_id, _make_news_event())])]])
+
+        async def read(*_a, **_kw):
+            if (messages := next(reads, None)) is None:
+                return await _blocked_read()
+            return messages
+
+        svc._mock_redis.xreadgroup = AsyncMock(side_effect=read)
+        _claimable(svc)
+        await svc.start()
+
+    @staticmethod
+    def _gated_analyze(svc) -> tuple[threading.Event, threading.Event]:
+        """Make analyze() signal that it started and then block until released."""
+        result = svc._mock_proc.analyze.return_value
+        started, release = threading.Event(), threading.Event()
+
+        def analyze(_text):
+            started.set()
+            release.wait(timeout=10)
+            return result
+
+        svc._mock_proc.analyze.side_effect = analyze
+        return started, release
+
+    async def test_stop_waits_for_message_in_progress(self):
+        svc = _make_service()
+        started, release = self._gated_analyze(svc)
+        await self._start_with_one_message(svc)
+        await asyncio.to_thread(started.wait, 5)
+
+        stop = asyncio.create_task(svc.stop())
+        await asyncio.sleep(0.05)
+        svc._mock_pub.publish_and_ack.assert_not_awaited()
+        release.set()
+        await asyncio.wait_for(stop, timeout=5)
+
+        _assert_acked_with_scores(svc._mock_redis, svc._mock_pub, message_id="7-0")
+        svc._mock_proc.close.assert_awaited_once()
+
+    async def test_stop_is_bounded_when_inference_hangs(self, logs):
+        svc = _make_service(config_overrides={"shutdown_timeout": 0.2})
+        started, release = self._gated_analyze(svc)
+        await self._start_with_one_message(svc)
+        await asyncio.to_thread(started.wait, 5)
+
+        try:
+            before = time.monotonic()
+            await svc.stop()
+            elapsed = time.monotonic() - before
+        finally:
+            release.set()
+
+        assert 0.2 <= elapsed < 2
+        [entry] = _events_named(logs, "stop_inflight_abandoned")
+        assert entry["message_ids"] == ["7-0"]
+        svc._mock_pub.publish_and_ack.assert_not_awaited()
+        svc._mock_redis.xack.assert_not_awaited()
+        svc._mock_proc.close.assert_awaited_once()
+
+    async def test_message_read_after_stop_is_left_pending(self):
+        svc = _make_service()
+        await svc.stop()
+
+        await svc._process_message("7-0", _make_news_event())
+
+        svc._mock_proc.analyze.assert_not_called()
+        svc._mock_pub.publish_and_ack.assert_not_awaited()
+        svc._mock_redis.xack.assert_not_awaited()
+
+    async def test_stop_cancels_idle_tasks_at_once(self):
+        svc = _make_service(config_overrides={"block_timeout": 5000})
+        svc._mock_redis.xreadgroup = AsyncMock(side_effect=_blocked_read)
+        _claimable(svc)
+        await svc.start()
+        await asyncio.sleep(0.05)
+
+        before = time.monotonic()
+        await svc.stop()
+
+        assert time.monotonic() - before < 0.5
+        assert svc._consumer_task.done()
+        assert svc._sweep_task.done()
+
+    async def test_start_fails_when_output_key_is_not_a_stream(self):
+        health_endpoint = MagicMock(start=AsyncMock())
+        svc = _make_service(health_endpoint=health_endpoint)
+        svc._mock_pub.check_stream = AsyncMock(side_effect=RuntimeError("not a stream"))
+
+        with pytest.raises(RuntimeError, match="not a stream"):
+            await svc.start()
+
+        health_endpoint.start.assert_not_awaited()
+        assert svc._consumer_task is None
+        assert svc._sweep_task is None

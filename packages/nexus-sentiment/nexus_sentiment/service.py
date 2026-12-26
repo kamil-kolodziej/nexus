@@ -76,6 +76,9 @@ class SentimentService:
             if "BUSYGROUP" not in str(e):
                 raise
 
+        # A failed XADD does not undo the XACK of its transaction: rule out a wrong key type
+        await self._score_publisher.check_stream()
+
         # Bring up supporting components first — if any of these raise, no
         # supervised tasks have been created yet, so the failure propagates
         # cleanly without orphaning the consumer loop. Mirrors the ordering
@@ -106,8 +109,10 @@ class SentimentService:
         )
 
     async def stop(self) -> None:
-        """Graceful shutdown."""
+        """Graceful shutdown: the message being scored may finish within ``shutdown_timeout``."""
         self._running = False
+        self._stopping = True
+        await self._wait_for_message_in_progress()
 
         if self._consumer_task and not self._consumer_task.done():
             self._consumer_task.cancel()
@@ -132,8 +137,19 @@ class SentimentService:
         await self._processor.close()
         logger.info("sentiment_service_stopped")
 
+    async def _wait_for_message_in_progress(self) -> None:
+        async def lock_released() -> None:
+            async with self._process_lock:
+                pass
+
+        try:
+            await asyncio.wait_for(lock_released(), timeout=self._config.shutdown_timeout)
+        except TimeoutError:
+            # Stays pending and is scored by the next instance
+            logger.warning("stop_inflight_abandoned", message_ids=sorted(self._inflight))
+
     async def _consumer_loop(self) -> None:
-        """Main consumer loop: XREADGROUP, process, publish, XACK."""
+        """Main consumer loop: read new messages one by one and process them."""
         while self._running:
             try:
                 messages = await self._redis.xreadgroup(
