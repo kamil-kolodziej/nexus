@@ -748,6 +748,41 @@ class TestRun:
         assert runner.cancelled()
         assert alive == []
 
+    @pytest.mark.asyncio
+    async def test_failed_watch_task_is_logged_without_its_message(self) -> None:
+        from ccxt.base.errors import NetworkError
+
+        def failing_health_callback(alert: object) -> None:
+            raise RuntimeError("apiKey=topsecret")
+
+        never_set = asyncio.Event()
+
+        async def disconnected(*args: object) -> None:
+            raise NetworkError("connection lost")
+
+        async def block(*args: object) -> None:
+            await never_set.wait()
+
+        adapter = ExchangeAdapter("binance", sandbox=True, health_callback=failing_health_callback)
+        adapter._exchange = MagicMock(
+            watch_ticker=disconnected,
+            watch_order_book=block,
+            watch_trades=block,
+            watch_ohlcv=block,
+        )
+        adapter._logger = MagicMock()
+        runner = asyncio.create_task(adapter.run())
+        for _ in range(5):
+            await asyncio.sleep(0)
+
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+
+        # Only the task that died is reported; the three cancelled ones are not.
+        adapter._logger.error.assert_called_once_with(
+            "watch_task_failed", task="watch_ticker:BTC/USDT", error_type="RuntimeError"
+        )
+
     @staticmethod
     def _exchange_failing_on_close() -> MagicMock:
         """Watch calls that stay in flight until close(), which makes them raise."""

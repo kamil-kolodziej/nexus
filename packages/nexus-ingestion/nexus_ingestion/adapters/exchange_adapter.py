@@ -122,14 +122,18 @@ class ExchangeAdapter(BaseAdapter):
             # Cancelling run() does not cancel the tasks it created.
             await self._cancel_tasks(tasks)
 
-    @staticmethod
-    async def _cancel_tasks(tasks: list[asyncio.Task[None]]) -> None:
-        """Cancel the unfinished tasks and wait until all of them have ended."""
+    async def _cancel_tasks(self, tasks: list[asyncio.Task[None]]) -> None:
+        """Cancel the unfinished tasks, wait until all have ended and report the failed ones."""
         for task in tasks:
             if not task.done():
                 task.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        for task, result in zip(tasks, results, strict=True):
+            if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
+                # Only the type: the text of an exchange error can quote a signed request URL.
+                self._logger.error(
+                    "watch_task_failed", task=task.get_name(), error_type=type(result).__name__
+                )
 
     async def stop(self) -> None:
         """Gracefully close the exchange connection."""
