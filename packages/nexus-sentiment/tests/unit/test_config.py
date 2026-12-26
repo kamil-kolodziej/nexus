@@ -152,3 +152,43 @@ class TestSecrets:
 
         assert "nexus_dev" not in text
         assert "topsecret" not in text
+
+
+class TestDeliverySettings:
+    def test_max_deliveries_default_and_toml(self, monkeypatch, tmp_path):
+        from nexus_sentiment.config import SentimentConfig
+
+        monkeypatch.setenv("NEXUS_CONFIG_FILE", "/nonexistent/config.toml")
+        assert SentimentConfig().max_deliveries == 3
+
+        config_file = tmp_path / "config.toml"
+        config_file.write_text("[sentiment]\nmax_deliveries = 7\n")
+        monkeypatch.setenv("NEXUS_CONFIG_FILE", str(config_file))
+        assert SentimentConfig().max_deliveries == 7
+
+    def test_max_deliveries_must_be_at_least_one(self, monkeypatch):
+        monkeypatch.setenv("NEXUS_CONFIG_FILE", "/nonexistent/config.toml")
+        from nexus_sentiment.config import SentimentConfig
+
+        assert SentimentConfig(max_deliveries=1).max_deliveries == 1
+        with pytest.raises(ValidationError):
+            SentimentConfig(max_deliveries=0)
+
+    def test_shutdown_timeout_default_and_toml(self, monkeypatch, tmp_path):
+        from nexus_sentiment.config import SentimentConfig
+
+        monkeypatch.setenv("NEXUS_CONFIG_FILE", "/nonexistent/config.toml")
+        assert SentimentConfig().shutdown_timeout == 10.0
+
+        config_file = tmp_path / "config.toml"
+        config_file.write_text("[sentiment]\nshutdown_timeout = 2.5\n")
+        monkeypatch.setenv("NEXUS_CONFIG_FILE", str(config_file))
+        assert SentimentConfig().shutdown_timeout == 2.5
+
+    @pytest.mark.parametrize("shutdown_timeout", [0, -1])
+    def test_shutdown_timeout_must_be_positive(self, monkeypatch, shutdown_timeout):
+        monkeypatch.setenv("NEXUS_CONFIG_FILE", "/nonexistent/config.toml")
+        from nexus_sentiment.config import SentimentConfig
+
+        with pytest.raises(ValidationError):
+            SentimentConfig(shutdown_timeout=shutdown_timeout)

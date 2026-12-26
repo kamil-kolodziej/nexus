@@ -39,6 +39,8 @@ class SentimentConfig(BaseSettings):
     # Consumer group
     pending_claim_threshold: int = 300
     claim_sweep_interval: int = 60
+    max_deliveries: int = Field(default=3, ge=1)
+    shutdown_timeout: float = Field(default=10.0, gt=0)
 
     # Asset extraction
     active_assets: list[str] = Field(default=["BTC/USDT"])
@@ -105,6 +107,8 @@ class SentimentConfig(BaseSettings):
                 "block_timeout": "block_timeout",
                 "pending_claim_threshold": "pending_claim_threshold",
                 "claim_sweep_interval": "claim_sweep_interval",
+                "max_deliveries": "max_deliveries",
+                "shutdown_timeout": "shutdown_timeout",
                 "active_assets": "active_assets",
                 "asset_dictionary_path": "asset_dictionary_path",
                 "output_maxlen": "output_maxlen",
