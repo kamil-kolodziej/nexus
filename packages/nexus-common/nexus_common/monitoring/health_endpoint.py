@@ -90,7 +90,7 @@ class HealthEndpoint:
         Raises OSError if the address cannot be bound.
         """
         self._sock = self._bind()
-        config = uvicorn.Config(self._app, log_level="warning")
+        config = uvicorn.Config(self._app, log_level="warning", log_config=None)
         self._server = uvicorn.Server(config)
         self._task = asyncio.create_task(
             self._server.serve(sockets=[self._sock]), name="health-endpoint"

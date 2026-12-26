@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import socket
 from unittest.mock import MagicMock, patch
 
@@ -243,3 +244,16 @@ class TestHealthEndpointPort:
                 assert asyncio.all_tasks() == tasks_before
             finally:
                 await endpoint.stop()
+
+
+class TestHealthEndpointLogging:
+    async def test_uvicorn_logging_not_reconfigured(self) -> None:
+        """uvicorn records must reach the root handler that configure_logging() installs."""
+        endpoint = HealthEndpoint("test-service", port=0)
+        await endpoint.start()
+        try:
+            for name in ("uvicorn", "uvicorn.error"):
+                assert logging.getLogger(name).handlers == []
+            assert logging.getLogger("uvicorn").propagate is True
+        finally:
+            await endpoint.stop()
