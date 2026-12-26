@@ -6,11 +6,17 @@ import pytest
 from pydantic import ValidationError
 
 
+@pytest.fixture(autouse=True)
+def no_config_file_env(monkeypatch):
+    """A NEXUS_CONFIG_FILE exported in the shell must not reach the tests."""
+    monkeypatch.delenv("NEXUS_CONFIG_FILE", raising=False)
+
+
 class TestSentimentConfig:
     """Tests for SentimentConfig TOML loading and env var precedence."""
 
-    def test_defaults(self, monkeypatch):
-        monkeypatch.setenv("NEXUS_CONFIG_FILE", "/nonexistent/config.toml")
+    def test_defaults(self, monkeypatch, tmp_path):
+        monkeypatch.chdir(tmp_path)
         from nexus_sentiment.config import SentimentConfig
 
         config = SentimentConfig()
@@ -56,8 +62,8 @@ processor_type = "finbert"
         config = SentimentConfig()
         assert config.processor_type == "vader"
 
-    def test_init_overrides_env(self, monkeypatch):
-        monkeypatch.setenv("NEXUS_CONFIG_FILE", "/nonexistent/config.toml")
+    def test_init_overrides_env(self, monkeypatch, tmp_path):
+        monkeypatch.chdir(tmp_path)
         monkeypatch.setenv("NEXUS_PROCESSOR_TYPE", "finbert")
 
         from nexus_sentiment.config import SentimentConfig
@@ -96,16 +102,16 @@ dsn = "postgresql://tsdb:5432/nexus"
 
 class TestRedisTimeouts:
     @pytest.mark.parametrize("block_timeout", [0, -1])
-    def test_block_timeout_must_be_positive(self, monkeypatch, block_timeout):
-        monkeypatch.setenv("NEXUS_CONFIG_FILE", "/nonexistent/config.toml")
+    def test_block_timeout_must_be_positive(self, monkeypatch, block_timeout, tmp_path):
+        monkeypatch.chdir(tmp_path)
         from nexus_sentiment.config import SentimentConfig
 
         with pytest.raises(ValidationError):
             SentimentConfig(block_timeout=block_timeout)
 
     @pytest.mark.parametrize("block_timeout", [1, 5000, 30000])
-    def test_redis_socket_timeout_exceeds_block_timeout(self, monkeypatch, block_timeout):
-        monkeypatch.setenv("NEXUS_CONFIG_FILE", "/nonexistent/config.toml")
+    def test_redis_socket_timeout_exceeds_block_timeout(self, monkeypatch, block_timeout, tmp_path):
+        monkeypatch.chdir(tmp_path)
         from nexus_sentiment.config import SentimentConfig
 
         config = SentimentConfig(block_timeout=block_timeout)
@@ -114,7 +120,7 @@ class TestRedisTimeouts:
 
 class TestTextLimit:
     def test_max_text_chars_default_and_toml(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("NEXUS_CONFIG_FILE", "/nonexistent/config.toml")
+        monkeypatch.chdir(tmp_path)
         from nexus_sentiment.config import SentimentConfig
 
         assert SentimentConfig().max_text_chars == 4000
@@ -130,8 +136,8 @@ class TestTextLimit:
         assert SentimentConfig().max_text_chars == 300
 
     @pytest.mark.parametrize("max_text_chars", [0, -1])
-    def test_max_text_chars_must_be_positive(self, monkeypatch, max_text_chars):
-        monkeypatch.setenv("NEXUS_CONFIG_FILE", "/nonexistent/config.toml")
+    def test_max_text_chars_must_be_positive(self, monkeypatch, max_text_chars, tmp_path):
+        monkeypatch.chdir(tmp_path)
         from nexus_sentiment.config import SentimentConfig
 
         with pytest.raises(ValidationError, match="max_text_chars"):
@@ -139,8 +145,8 @@ class TestTextLimit:
 
 
 class TestSecrets:
-    def test_repr_hides_dsn_and_redis_url(self, monkeypatch):
-        monkeypatch.setenv("NEXUS_CONFIG_FILE", "/nonexistent/config.toml")
+    def test_repr_hides_dsn_and_redis_url(self, monkeypatch, tmp_path):
+        monkeypatch.chdir(tmp_path)
         monkeypatch.delenv("NEXUS_TIMESCALEDB_DSN", raising=False)
         monkeypatch.setenv(
             "NEXUS_REDIS_URL",
@@ -158,7 +164,7 @@ class TestDeliverySettings:
     def test_max_deliveries_default_and_toml(self, monkeypatch, tmp_path):
         from nexus_sentiment.config import SentimentConfig
 
-        monkeypatch.setenv("NEXUS_CONFIG_FILE", "/nonexistent/config.toml")
+        monkeypatch.chdir(tmp_path)
         assert SentimentConfig().max_deliveries == 3
 
         config_file = tmp_path / "config.toml"
@@ -166,8 +172,8 @@ class TestDeliverySettings:
         monkeypatch.setenv("NEXUS_CONFIG_FILE", str(config_file))
         assert SentimentConfig().max_deliveries == 7
 
-    def test_max_deliveries_must_be_at_least_one(self, monkeypatch):
-        monkeypatch.setenv("NEXUS_CONFIG_FILE", "/nonexistent/config.toml")
+    def test_max_deliveries_must_be_at_least_one(self, monkeypatch, tmp_path):
+        monkeypatch.chdir(tmp_path)
         from nexus_sentiment.config import SentimentConfig
 
         assert SentimentConfig(max_deliveries=1).max_deliveries == 1
@@ -177,7 +183,7 @@ class TestDeliverySettings:
     def test_shutdown_timeout_default_and_toml(self, monkeypatch, tmp_path):
         from nexus_sentiment.config import SentimentConfig
 
-        monkeypatch.setenv("NEXUS_CONFIG_FILE", "/nonexistent/config.toml")
+        monkeypatch.chdir(tmp_path)
         assert SentimentConfig().shutdown_timeout == 10.0
 
         config_file = tmp_path / "config.toml"
@@ -186,9 +192,50 @@ class TestDeliverySettings:
         assert SentimentConfig().shutdown_timeout == 2.5
 
     @pytest.mark.parametrize("shutdown_timeout", [0, -1])
-    def test_shutdown_timeout_must_be_positive(self, monkeypatch, shutdown_timeout):
-        monkeypatch.setenv("NEXUS_CONFIG_FILE", "/nonexistent/config.toml")
+    def test_shutdown_timeout_must_be_positive(self, monkeypatch, shutdown_timeout, tmp_path):
+        monkeypatch.chdir(tmp_path)
         from nexus_sentiment.config import SentimentConfig
 
         with pytest.raises(ValidationError):
             SentimentConfig(shutdown_timeout=shutdown_timeout)
+
+
+class TestConfigFile:
+    def test_explicit_missing_config_file_raises(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("NEXUS_CONFIG_FILE", str(tmp_path / "missing.toml"))
+        from nexus_sentiment.config import SentimentConfig
+
+        with pytest.raises(ValueError, match="not a file"):
+            SentimentConfig()
+
+    def test_explicit_directory_as_config_file_raises(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("NEXUS_CONFIG_FILE", str(tmp_path))
+        from nexus_sentiment.config import SentimentConfig
+
+        with pytest.raises(ValueError, match="not a file"):
+            SentimentConfig()
+
+
+def _use_toml(tmp_path, monkeypatch, text: str) -> None:
+    config_file = tmp_path / "config.toml"
+    config_file.write_text(text, encoding="utf-8")
+    monkeypatch.setenv("NEXUS_CONFIG_FILE", str(config_file))
+
+
+class TestSharedSections:
+    def test_sentiment_section_redis_url_and_dsn_override_shared_sections(
+        self, monkeypatch, tmp_path
+    ):
+        _use_toml(
+            tmp_path,
+            monkeypatch,
+            '[sentiment]\nredis_url = "redis://own:1"\ntimescaledb_dsn = "postgresql://own/x"\n'
+            '[redis]\nurl = "redis://shared:6379"\n'
+            '[timescaledb]\ndsn = "postgresql://shared/x"\n',
+        )
+        from nexus_sentiment.config import SentimentConfig
+
+        config = SentimentConfig()
+
+        assert config.redis_url.get_secret_value() == "redis://own:1"
+        assert config.timescaledb_dsn.get_secret_value() == "postgresql://own/x"

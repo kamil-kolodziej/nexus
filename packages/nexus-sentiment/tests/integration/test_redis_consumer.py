@@ -48,8 +48,9 @@ async def redis_client(redis_url):
 class TestRedisConsumerRoundTrip:
     """Integration: publish NewsArticle, verify SentimentScore in output stream."""
 
-    async def test_vader_end_to_end(self, redis_client, monkeypatch):
-        monkeypatch.setenv("NEXUS_CONFIG_FILE", "/nonexistent")
+    async def test_vader_end_to_end(self, redis_client, monkeypatch, tmp_path):
+        monkeypatch.delenv("NEXUS_CONFIG_FILE", raising=False)
+        monkeypatch.chdir(tmp_path)
         config = SentimentConfig(
             redis_url="unused",
             active_assets=["BTC/USDT"],
@@ -145,9 +146,10 @@ class TestDelivery:
     """An article is delivered completely or stays pending and is scored again."""
 
     @pytest.fixture
-    async def config(self, redis_client, monkeypatch):
+    async def config(self, redis_client, monkeypatch, tmp_path):
         """Settings with streams of their own and an existing consumer group."""
-        monkeypatch.setenv("NEXUS_CONFIG_FILE", "/nonexistent")
+        monkeypatch.delenv("NEXUS_CONFIG_FILE", raising=False)
+        monkeypatch.chdir(tmp_path)
         prefix = f"test:{uuid.uuid4().hex}"
         config = SentimentConfig(
             input_stream=f"{prefix}:in",

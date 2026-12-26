@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
 from typing import Any
 
+from nexus_common.config import resolve_config_path
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -13,6 +12,39 @@ try:
     import tomllib
 except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
     import tomli as tomllib  # type: ignore[no-redef]
+
+# Keys of the [sentiment] TOML section; each one sets the field of the same name.
+# Keys not listed here are reported as unknown.
+_TOML_KEYS = (
+    "processor_type",
+    "redis_url",
+    "input_stream",
+    "output_stream",
+    "health_stream",
+    "consumer_group",
+    "block_timeout",
+    "output_maxlen",
+    "health_maxlen",
+    "pending_claim_threshold",
+    "claim_sweep_interval",
+    "max_deliveries",
+    "shutdown_timeout",
+    "active_assets",
+    "asset_dictionary_path",
+    "max_fan_out",
+    "max_text_chars",
+    "timescaledb_dsn",
+    "batch_size",
+    "flush_interval",
+    "health_host",
+    "health_port",
+    "log_env",
+)
+# Field -> (section, key) of a shared section, used when [sentiment] does not set the field.
+_TOML_FALLBACKS = {
+    "redis_url": ("redis", "url"),
+    "timescaledb_dsn": ("timescaledb", "dsn"),
+}
 
 
 class SentimentConfig(BaseSettings):
@@ -86,53 +118,22 @@ class SentimentConfig(BaseSettings):
 
     @classmethod
     def _toml_config_settings_source(cls, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
-        """Load settings from config.toml [sentiment] section."""
-        config_path = Path(os.getenv("NEXUS_CONFIG_FILE", "config.toml"))
-        if not config_path.exists() or not config_path.is_file():
+        """Load settings from the [sentiment] section and the shared sections of config.toml."""
+        config_path = resolve_config_path()
+        if config_path is None:
             return {}
 
         with config_path.open("rb") as fh:
             raw = tomllib.load(fh)
 
-        settings: dict[str, Any] = {}
-
         sentiment = raw.get("sentiment")
+        settings: dict[str, Any] = {}
         if isinstance(sentiment, dict):
-            sentiment_fields = {
-                "processor_type": "processor_type",
-                "input_stream": "input_stream",
-                "output_stream": "output_stream",
-                "health_stream": "health_stream",
-                "consumer_group": "consumer_group",
-                "block_timeout": "block_timeout",
-                "pending_claim_threshold": "pending_claim_threshold",
-                "claim_sweep_interval": "claim_sweep_interval",
-                "max_deliveries": "max_deliveries",
-                "shutdown_timeout": "shutdown_timeout",
-                "active_assets": "active_assets",
-                "asset_dictionary_path": "asset_dictionary_path",
-                "output_maxlen": "output_maxlen",
-                "health_maxlen": "health_maxlen",
-                "batch_size": "batch_size",
-                "flush_interval": "flush_interval",
-                "health_host": "health_host",
-                "health_port": "health_port",
-                "max_fan_out": "max_fan_out",
-                "max_text_chars": "max_text_chars",
-                "log_env": "log_env",
-            }
-            for key, target in sentiment_fields.items():
-                if key in sentiment:
-                    settings[target] = sentiment[key]
+            settings = {key: sentiment[key] for key in _TOML_KEYS if key in sentiment}
 
-        redis = raw.get("redis")
-        if isinstance(redis, dict):
-            if "url" in redis:
-                settings.setdefault("redis_url", redis["url"])
-
-        timescaledb = raw.get("timescaledb")
-        if isinstance(timescaledb, dict):
-            if "dsn" in timescaledb:
-                settings.setdefault("timescaledb_dsn", timescaledb["dsn"])
+        for field, (section, key) in _TOML_FALLBACKS.items():
+            values = raw.get(section)
+            if isinstance(values, dict) and key in values:
+                settings.setdefault(field, values[key])
 
         return settings
