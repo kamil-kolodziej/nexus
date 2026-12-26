@@ -96,15 +96,21 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   with `asyncio.wait(..., ALL_COMPLETED)`, cancels and awaits them in a `finally`, and keeps reconnect counters per
   stream. Adapters ignore the fetch and watch errors caused by `stop()`.
   `asyncio.gather(..., return_exceptions=True)` is used only on shutdown.
-- **Redis**: Streams only (`XADD` with approximate `MAXLEN`); no Pub/Sub, no key/value state. `RedisPublisher`
-  buffers in a bounded deque on failure (oldest dropped) and drains it in order via a pipeline on the next successful
-  publish. `HealthPublisher` never buffers. `nexus-sentiment` XACKs only after every fan-out publish succeeds; a
-  message whose inference failed stays pending until the `XAUTOCLAIM` sweep ACKs it as `DEAD_LETTER_CLAIMED` (no re-score).
+- **Redis**: Streams only (`XADD` with approximate `MAXLEN`); no Pub/Sub, no key/value state. Ingestion's
+  `RedisPublisher` buffers in a bounded deque on failure (oldest dropped) and drains it in order via a pipeline on the
+  next successful publish. `HealthPublisher` never buffers.
   `create_redis_client` always sets explicit socket timeouts (the redis-py default differs between 7 and 8) and uses the
   asyncio `Retry` class, so a command may be retried after the server executed it: publishes are at-least-once and a
-  timed-out or retried `XADD` may leave a duplicate entry. Ingestion uses a 5 s timeout and one retry. Sentiment derives
-  `socket_timeout` from `block_timeout` (`block_timeout / 1000 + 5` s; `block_timeout` must be > 0) so a blocking
+  timed-out or retried `XADD` may leave a duplicate entry. Ingestion uses a 5 s timeout and one retry. Sentiment uses no
+  retries and derives `socket_timeout` from `block_timeout` (`block_timeout / 1000 + 5` s; `block_timeout` must be > 0) so a blocking
   `XREADGROUP` never outlasts the socket timeout.
+- **Sentiment delivery**: `nexus-sentiment` does not buffer. `ScorePublisher` writes all scores of one article and the
+  `XACK` of its input message in one `MULTI/EXEC`. After any failure the message stays pending and the `XAUTOCLAIM`
+  sweep (at start, then every `claim_sweep_interval` s; entries idle for `pending_claim_threshold` s) scores it again,
+  up to `max_deliveries` deliveries; then it is ACKed with a `DEAD_LETTER_CLAIMED` alert. Malformed messages are ACKed
+  at once. Messages are processed one at a time. `stop()` waits up to `shutdown_timeout` s for the message in progress;
+  one that does not finish stays pending. The TimescaleDB rows are queued after `EXEC` and are lost if the process dies
+  before the writer flushes them. One replica is the supported setup.
 - **TimescaleDB**: the writer is `nexus_common.persistence.batch_writer.BatchWriter`; each service passes table,
   columns and a `to_record` function through its `TimescaleWriter` subclass. It batches through a bounded
   `asyncio.Queue` into `copy_records_to_table`; a batch is retried 3 times, then dropped with a `PERSISTENCE_ERROR` alert.
@@ -144,8 +150,11 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
 - `init.sql` runs only on an empty TimescaleDB volume. Integration tests create their schema inline; change both.
 - Both services share the `NEXUS_` prefix and field names (`health_port`, `redis_url`, `batch_size`, `log_env`, ...);
   an exported variable affects both when run from one shell.
-- Publishers and `HealthEndpoint` are separate copies in each service package; fix both. The TimescaleDB writer exists
-  once, in `nexus-common`.
+- Redis transactions do not roll back: if one command fails while `EXEC` runs, the others, including the `XACK`, are
+  still applied. The sentiment service therefore refuses to start when the output key is not a stream. Its Redis client
+  must keep `max_retries=0`: a retried `EXEC` would publish the scores twice.
+- `HealthPublisher` and `HealthEndpoint` are separate copies in each service package; fix both. `RedisPublisher` exists
+  only in ingestion. The TimescaleDB writer exists once, in `nexus-common`.
 - CI's ruff and mypy are the versions pinned in `.pre-commit-config.yaml`; newer local versions report extra
   findings. mypy (strict) checks `packages/*/nexus_*` only, not tests.
 
