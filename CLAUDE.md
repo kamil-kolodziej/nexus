@@ -83,6 +83,11 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
 - **Adapters** subclass `BaseAdapter` (`connect / subscribe / run / stop`) and reach the rest of the service only
   through the injected `event_callback` and `health_callback`. Emit with `await self._emit_event(event)` (counts the
   event, accepts sync or async callbacks). Adapters never import publishers or writers; `main.py` wires everything.
+- **Data gaps**: `main.py` registers every subscribed stream with `GapDetector.expect` (from
+  `ExchangeAdapter.expected_streams()`), so one that never delivers is reported too. A stream is adapter + asset +
+  event type; its threshold is `gap_threshold` times 1 (ticker, order book), 3 (1m candles) or 5 (trades). Other event
+  types (news, sentiment) are not monitored. Each gap gives one `DATA_GAP` and, when events resume, one
+  `DATA_GAP_RESOLVED`.
 - **Task isolation**: long-running work is `asyncio.create_task` + `add_done_callback`, never `TaskGroup`, so one
   failure does not cancel siblings. `IngestionService` restarts a crashed adapter with exponential backoff
   (`[supervisor]`). `ExchangeAdapter.run()` waits on its watch tasks with `asyncio.wait(..., ALL_COMPLETED)` and keeps

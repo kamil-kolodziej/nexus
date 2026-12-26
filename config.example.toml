@@ -32,6 +32,8 @@ poll_interval = 300
 [monitoring]
 health_host = "127.0.0.1"
 health_port = 8080
+# Seconds without events before a DATA_GAP alert, for ticker and order book streams.
+# 1m candle streams allow 3x and trade streams 5x this value (the factors are fixed).
 gap_threshold = 60
 timestamp_tolerance = 60
 malformed_rate_threshold = 2
