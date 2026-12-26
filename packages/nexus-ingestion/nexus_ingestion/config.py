@@ -81,10 +81,15 @@ class NewsSourceConfig(BaseModel):
     @field_validator("url")
     @classmethod
     def _check_url(cls, value: str) -> str:
-        parts = urlsplit(value)
+        # The URL is never repeated in an error: it can carry credentials or an API token.
+        message = "url must be an http:// or https:// URL with a host"
+        try:
+            parts = urlsplit(value)
+        except ValueError:
+            # urlsplit puts the netloc, credentials included, in its own message.
+            raise ValueError(message) from None
         if parts.scheme not in ("http", "https") or not parts.hostname:
-            # The URL is not repeated here: it can carry an API token.
-            raise ValueError("url must be an http:// or https:// URL with a host")
+            raise ValueError(message)
         return value
 
 

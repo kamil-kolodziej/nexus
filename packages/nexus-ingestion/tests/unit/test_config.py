@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import traceback
 from pathlib import Path
 
 import pydantic
@@ -393,3 +394,17 @@ def test_subscribed_assets_accepts_csv_json_and_toml(
     monkeypatch.setenv("NEXUS_SUBSCRIBED_ASSETS", value)
 
     assert IngestionConfig().subscribed_assets == expected
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://user:SECRET@x\u2100.com/1",  # pragma: allowlist secret
+        "https://[SECRET]/1",
+    ],
+)
+def test_news_source_url_parse_error_does_not_show_url(url: str) -> None:
+    with pytest.raises(pydantic.ValidationError, match="http") as excinfo:
+        NewsSourceConfig(name="a", url=url)
+
+    assert "SECRET" not in "".join(traceback.format_exception(excinfo.value))
