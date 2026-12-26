@@ -138,7 +138,7 @@ class IngestionConfig(BaseSettings):
         "postgresql://nexus:nexus_dev@localhost:5432/nexus"  # pragma: allowlist secret
     )
     batch_size: int = Field(default=500, gt=0)
-    flush_interval: float = Field(default=5.0, gt=0)
+    flush_interval: float = Field(default=5.0, gt=0, allow_inf_nan=False)
     queue_maxsize: int = Field(default=50000, gt=0)
 
     # News
@@ -157,8 +157,8 @@ class IngestionConfig(BaseSettings):
 
     # Supervisor
     max_restart_attempts: int = Field(default=10, ge=0)  # 0 = unlimited
-    restart_backoff_base: float = Field(default=1.0, gt=0)
-    restart_backoff_max: float = Field(default=60.0, gt=0)
+    restart_backoff_base: float = Field(default=1.0, gt=0, allow_inf_nan=False)
+    restart_backoff_max: float = Field(default=60.0, gt=0, allow_inf_nan=False)
 
     @field_validator("news_sources")
     @classmethod

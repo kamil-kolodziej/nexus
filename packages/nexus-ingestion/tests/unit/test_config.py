@@ -447,3 +447,11 @@ def test_news_source_rejects_invalid_port(port: str) -> None:
 def test_news_source_accepts_port() -> None:
     url = "https://x.example:8443/rss"
     assert NewsSourceConfig(name="a", url=url).url == url
+
+
+@pytest.mark.parametrize("field", ["flush_interval", "restart_backoff_base", "restart_backoff_max"])
+def test_infinite_values_rejected(field: str) -> None:
+    with pytest.raises(pydantic.ValidationError) as excinfo:
+        IngestionConfig(**{field: float("inf")})
+
+    assert (field,) in [error["loc"] for error in excinfo.value.errors()]
