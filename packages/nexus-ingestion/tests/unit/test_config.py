@@ -104,7 +104,7 @@ def test_toml_credentials_ignored_and_warned(
 def test_invalid_news_source_type_raises() -> None:
     """Unsupported source type must fail at parse time, not silently do nothing."""
     with pytest.raises(pydantic.ValidationError):
-        NewsSourceConfig(type="invalid")
+        NewsSourceConfig(name="a", url="https://x.example/rss", type="invalid")
 
 
 def test_exchange_adapter_keeps_explicit_empty_assets() -> None:
@@ -289,3 +289,71 @@ def test_backoff_max_below_base_rejected() -> None:
 
 def test_max_restart_attempts_zero_allowed() -> None:
     assert IngestionConfig(max_restart_attempts=0).max_restart_attempts == 0
+
+
+def test_news_source_ignores_plain_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NAME", "from-shell")
+    monkeypatch.setenv("TYPE", "xterm")
+    monkeypatch.setenv("URL", "https://shell.example/rss")
+
+    source = NewsSourceConfig(name="a", url="https://x.example/rss")
+
+    assert (source.name, source.type.value, source.url) == ("a", "rss", "https://x.example/rss")
+    with pytest.raises(pydantic.ValidationError):
+        NewsSourceConfig()
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        {"url": "https://x.example/rss"},
+        {"name": "a"},
+        {"name": "", "url": "https://x.example/rss"},
+        {"name": "a", "url": ""},
+    ],
+)
+def test_news_source_requires_name_and_url(source: dict[str, str]) -> None:
+    with pytest.raises(pydantic.ValidationError):
+        IngestionConfig(news_sources=[source])
+
+
+@pytest.mark.parametrize(
+    "url", ["ftp://x.example/rss", "x.example/rss", "https:///rss", "file:///etc/passwd"]
+)
+def test_news_source_rejects_non_http_url(url: str) -> None:
+    with pytest.raises(pydantic.ValidationError, match="http"):
+        NewsSourceConfig(name="a", url=url)
+
+
+def test_news_source_accepts_plain_http() -> None:
+    assert NewsSourceConfig(name="a", url="http://x.example/rss").url == "http://x.example/rss"
+
+
+def test_news_source_rejects_unknown_key() -> None:
+    with pytest.raises(pydantic.ValidationError, match="ulr"):
+        NewsSourceConfig(name="a", url="https://x.example/rss", ulr="typo")
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"restart_backoff_base": 5.0, "restart_backoff_max": 4.0},
+        {"news_sources": [{"url": "https://x.example/rss?token=SECRET"}]},
+    ],
+)
+def test_validation_error_does_not_show_input_values(
+    monkeypatch: pytest.MonkeyPatch, kwargs: dict[str, object]
+) -> None:
+    monkeypatch.setenv("NEXUS_EXCHANGE_API_KEY", "SECRET")
+
+    with pytest.raises(pydantic.ValidationError) as excinfo:
+        IngestionConfig(**kwargs)
+
+    assert "SECRET" not in str(excinfo.value)
+
+
+def test_news_source_error_does_not_show_url() -> None:
+    with pytest.raises(pydantic.ValidationError) as excinfo:
+        NewsSourceConfig(name="a", url="ftp://x.example/rss?token=SECRET")
+
+    assert "SECRET" not in str(excinfo.value)

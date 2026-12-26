@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from enum import Enum
 from typing import Any, Literal, Self
+from urllib.parse import urlsplit
 
 import structlog
 from nexus_common.config import resolve_config_path, warn_unknown_toml_keys
-from pydantic import Field, SecretStr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 try:
@@ -68,12 +69,23 @@ class NewsSourceType(str, Enum):
     RSS = "rss"
 
 
-class NewsSourceConfig(BaseSettings):
+class NewsSourceConfig(BaseModel):
     """Configuration for a single news source."""
 
-    name: str = ""
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    name: str = Field(min_length=1)
     type: NewsSourceType = NewsSourceType.RSS
-    url: str = ""
+    url: str = Field(min_length=1)
+
+    @field_validator("url")
+    @classmethod
+    def _check_url(cls, value: str) -> str:
+        parts = urlsplit(value)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            # The URL is not repeated here: it can carry an API token.
+            raise ValueError("url must be an http:// or https:// URL with a host")
+        return value
 
 
 class IngestionConfig(BaseSettings):
@@ -82,6 +94,8 @@ class IngestionConfig(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="NEXUS_",
         env_nested_delimiter="__",
+        # A startup traceback must not show credentials or feed URLs.
+        hide_input_in_errors=True,
     )
 
     # Exchange
