@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 from structlog.testing import capture_logs
+
+# Fixture covering every TOML-mappable field with non-default values.
+_ALL_FIELDS_TOML = Path(__file__).parent.parent / "fixtures" / "config_all_fields.toml"
 
 
 @pytest.fixture(autouse=True)
@@ -374,3 +379,35 @@ class TestUnknownToml:
             SentimentConfig()
 
         assert logs == []
+
+
+def test_toml_all_sections_map_correctly(monkeypatch):
+    """Drift protection: every TOML-mappable field must round-trip from the fixture file."""
+    monkeypatch.setenv("NEXUS_CONFIG_FILE", str(_ALL_FIELDS_TOML))
+    from nexus_sentiment.config import SentimentConfig
+
+    c = SentimentConfig()
+
+    assert c.processor_type == "finbert"
+    assert c.redis_url.get_secret_value() == "redis://redis-host:6380"
+    assert c.input_stream == "test:news"
+    assert c.output_stream == "test:sentiment"
+    assert c.health_stream == "test:health"
+    assert c.consumer_group == "test-group"
+    assert c.block_timeout == 100
+    assert c.output_maxlen == 2000
+    assert c.health_maxlen == 1000
+    assert c.pending_claim_threshold == 30
+    assert c.claim_sweep_interval == 10
+    assert c.max_deliveries == 7
+    assert c.shutdown_timeout == 2.5
+    assert c.active_assets == ["ETH/USDT"]
+    assert c.asset_dictionary_path == "test/dictionary.yaml"
+    assert c.max_fan_out == 5
+    assert c.max_text_chars == 250
+    assert c.timescaledb_dsn.get_secret_value() == "postgresql://db:5433/testdb"
+    assert c.batch_size == 100
+    assert c.flush_interval == 1.5
+    assert c.health_host == "0.0.0.0"
+    assert c.health_port == 9091
+    assert c.log_env == "development"

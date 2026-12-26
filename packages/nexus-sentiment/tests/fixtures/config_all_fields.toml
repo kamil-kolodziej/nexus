@@ -1,0 +1,28 @@
+# Fixture used by test_config.py drift protection test.
+# Every TOML-mappable field must appear here with a non-default value so
+# the test can distinguish a working mapping from a silently missing one.
+
+[sentiment]
+processor_type = "finbert"
+redis_url = "redis://redis-host:6380"
+input_stream = "test:news"
+output_stream = "test:sentiment"
+health_stream = "test:health"
+consumer_group = "test-group"
+block_timeout = 100
+output_maxlen = 2000
+health_maxlen = 1000
+pending_claim_threshold = 30
+claim_sweep_interval = 10
+max_deliveries = 7
+shutdown_timeout = 2.5
+active_assets = ["ETH/USDT"]
+asset_dictionary_path = "test/dictionary.yaml"
+max_fan_out = 5
+max_text_chars = 250
+timescaledb_dsn = "postgresql://db:5433/testdb"
+batch_size = 100
+flush_interval = 1.5
+health_host = "0.0.0.0"
+health_port = 9091
+log_env = "development"
