@@ -8,7 +8,7 @@ Python monorepo for an automated trading platform. Three packages exist:
 
 | Package | Contents |
 |---|---|
-| `packages/nexus-common` | Pydantic schemas (`MarketEvent` + payload models, `HealthAlert`, enums), `configure_logging`, `create_redis_client`, `BatchWriter` (`nexus_common.persistence`, optional extra `service`) |
+| `packages/nexus-common` | Pydantic schemas (`MarketEvent` + payload models, `HealthAlert`, enums), config helpers, `configure_logging`, `create_redis_client`, `BatchWriter` (`nexus_common.persistence`, optional extra `service`) |
 | `packages/nexus-ingestion` | Service: ccxt.pro exchange adapter + RSS news adapter → Redis Streams and TimescaleDB; `/health` on :8080 |
 | `packages/nexus-sentiment` | Service: scores news from Redis with VADER or FinBERT, fans out one score per matched asset; `/health` on :8081 |
 
@@ -109,9 +109,12 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   Only `main.py` calls `configure_logging(env=config.log_env)`, right after loading config; stdlib loggers
   (uvicorn, asyncpg, ccxt) go through the same renderer.
 - **Config** (`IngestionConfig`, `SentimentConfig`; pydantic-settings, prefix `NEXUS_`), highest wins: init kwargs →
-  `NEXUS_*` env vars → TOML (`NEXUS_CONFIG_FILE`, default `./config.toml`) → defaults. TOML sections are mapped by
-  hand in `_toml_config_settings_source`; a new ingestion field also needs a non-default value in
-  `tests/fixtures/config_all_fields.toml` and an assertion in `test_toml_all_sections_map_correctly`.
+  `NEXUS_*` env vars → TOML (`NEXUS_CONFIG_FILE`, default `./config.toml`) → defaults. An explicit
+  `NEXUS_CONFIG_FILE` must be an existing file; only the default `./config.toml` may be absent. List variables
+  (`NEXUS_SUBSCRIBED_ASSETS`) accept CSV or JSON (`nexus_common.config.StrList`). Ingestion maps TOML through the
+  `_TOML_FIELDS` table (section → key → field) and warns about names that are not in it; a new ingestion field needs
+  an entry there, a non-default value in `tests/fixtures/config_all_fields.toml` and an assertion in
+  `test_toml_all_sections_map_correctly`.
   Sentiment reads `[sentiment]`, falling back to `[redis] url` and `[timescaledb] dsn`.
 - **Secrets**: exchange keys only via `NEXUS_EXCHANGE_API_KEY` / `NEXUS_EXCHANGE_API_SECRET`, held as `SecretStr`;
   keys in TOML are ignored with a `toml_credentials_ignored` warning. Python never reads `.env`, only `docker compose`
@@ -125,7 +128,8 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
 
 ## Pitfalls
 
-- List settings from the environment are parsed as JSON: `NEXUS_SUBSCRIBED_ASSETS='["BTC/USDT"]'`.
+- List settings of `SentimentConfig` from the environment are parsed as JSON only:
+  `NEXUS_ACTIVE_ASSETS='["BTC/USDT"]'`.
 - Integration tests skip only when `testcontainers` cannot be imported, not when Docker is unavailable.
 - `processor_type = "finbert"` without the `[finbert]` extra fails at startup with `ImportError`. The first FinBERT run
   downloads `ProsusAI/finbert` from Hugging Face. Unit tests mock the pipeline; some skip depending on whether

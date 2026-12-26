@@ -7,7 +7,7 @@ from typing import Any, Literal, Self
 from urllib.parse import urlsplit
 
 import structlog
-from nexus_common.config import resolve_config_path, warn_unknown_toml_keys
+from nexus_common.config import StrList, resolve_config_path, warn_unknown_toml_keys
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -103,7 +103,7 @@ class IngestionConfig(BaseSettings):
     exchange_sandbox: bool = True
     exchange_api_key: SecretStr = SecretStr("")
     exchange_api_secret: SecretStr = SecretStr("")
-    subscribed_assets: list[str] = Field(default=["BTC/USDT"])
+    subscribed_assets: StrList = Field(default=["BTC/USDT"])
 
     # Redis
     redis_url: SecretStr = SecretStr("redis://localhost:6379")

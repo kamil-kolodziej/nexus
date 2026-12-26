@@ -3,6 +3,7 @@ id = "binance"
 sandbox = true
 # API credentials should be set via environment variables:
 # NEXUS_EXCHANGE_API_KEY, NEXUS_EXCHANGE_API_SECRET
+# The env var NEXUS_SUBSCRIBED_ASSETS may be BTC/USDT,ETH/USDT or ["BTC/USDT","ETH/USDT"].
 subscribed_assets = ["BTC/USDT"]
 
 [redis]

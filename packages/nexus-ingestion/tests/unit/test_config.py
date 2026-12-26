@@ -373,3 +373,23 @@ def test_duplicate_news_source_names_rejected(
 
     with pytest.raises(pydantic.ValidationError, match="coindesk"):
         IngestionConfig()
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("A,B", ["A", "B"]),
+        ('["A","B"]', ["A", "B"]),
+        (" A , ", ["A"]),
+        ("", []),
+    ],
+)
+def test_subscribed_assets_accepts_csv_json_and_toml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str, expected: list[str]
+) -> None:
+    _use_toml(tmp_path, monkeypatch, '[exchange]\nsubscribed_assets = ["ETH/USDT"]\n')
+    assert IngestionConfig().subscribed_assets == ["ETH/USDT"]
+
+    monkeypatch.setenv("NEXUS_SUBSCRIBED_ASSETS", value)
+
+    assert IngestionConfig().subscribed_assets == expected
