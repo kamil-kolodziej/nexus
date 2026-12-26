@@ -135,7 +135,7 @@ class TestRestartCountReset:
     async def test_restart_count_not_reset_by_quick_crashes(self) -> None:
         """Crashes closer together than restart_reset_after share one budget."""
         service = IngestionService(
-            _make_config(restart_backoff_base=0.0, restart_reset_after=600.0)
+            _make_config(restart_backoff_base=0.001, restart_reset_after=600.0)
         )
         adapter = _make_adapter()
         adapter.run.side_effect = RuntimeError("boom")
@@ -153,7 +153,7 @@ class TestRestartCountReset:
 
     async def test_unexpected_completion_is_restarted(self) -> None:
         """run() returning while the service runs is a crash: nobody asked the adapter to stop."""
-        service = IngestionService(_make_config(restart_backoff_base=0.0))
+        service = IngestionService(_make_config(restart_backoff_base=0.001))
         adapter = _make_adapter()
         adapter.run.return_value = None
         service.register_adapter(adapter)

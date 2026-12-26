@@ -37,9 +37,10 @@ class _StopAtStart(Exception):
     ],
 )
 async def test_run_registers_exchange_adapter_only_with_assets(
-    monkeypatch: pytest.MonkeyPatch, assets: str, expected_adapters: list[str]
+    tmp_path, monkeypatch: pytest.MonkeyPatch, assets: str, expected_adapters: list[str]
 ) -> None:
-    monkeypatch.setenv("NEXUS_CONFIG_FILE", "/nonexistent/config.toml")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NEXUS_CONFIG_FILE", raising=False)
     monkeypatch.setenv("NEXUS_SUBSCRIBED_ASSETS", assets)
     monkeypatch.setenv("NEXUS_NEWS_SOURCES", '[{"name": "feed", "url": "https://example.com/rss"}]')
     from nexus_ingestion import main
