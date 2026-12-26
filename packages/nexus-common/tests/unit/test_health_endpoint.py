@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import socket
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -227,3 +228,18 @@ class TestHealthEndpointStop:
         """stop() must not raise if start() was never called."""
         endpoint = HealthEndpoint("test-service", port=0)
         await endpoint.stop()  # must not raise
+
+
+class TestHealthEndpointPort:
+    async def test_start_raises_when_port_in_use(self) -> None:
+        with socket.socket() as busy:
+            busy.bind(("127.0.0.1", 0))
+            busy.listen()
+            endpoint = HealthEndpoint("test-service", port=busy.getsockname()[1])
+            tasks_before = asyncio.all_tasks()
+            try:
+                with pytest.raises(OSError):
+                    await endpoint.start()
+                assert asyncio.all_tasks() == tasks_before
+            finally:
+                await endpoint.stop()

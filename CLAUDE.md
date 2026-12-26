@@ -163,6 +163,7 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
 - `init.sql` runs only on an empty TimescaleDB volume. Integration tests create their schema inline; change both.
 - Both services share the `NEXUS_` prefix and field names (`health_port`, `redis_url`, `batch_size`, `log_env`, ...);
   an exported variable affects both when run from one shell.
+- `HealthEndpoint.start()` raises `OSError` when the health port is busy, so the service fails at startup.
 - Redis transactions do not roll back: if one command fails while `EXEC` runs, the others, including the `XACK`, are
   still applied. The sentiment service therefore refuses to start when the output key is not a stream. Its Redis client
   must keep `max_retries=0`: a retried `EXEC` would publish the scores twice.

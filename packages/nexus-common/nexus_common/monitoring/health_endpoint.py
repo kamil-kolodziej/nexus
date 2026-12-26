@@ -6,6 +6,7 @@ Implements the RFC draft-inadarei-api-health-check response format.
 from __future__ import annotations
 
 import asyncio
+import socket
 from collections.abc import Callable
 from typing import Any
 
@@ -57,6 +58,7 @@ class HealthEndpoint:
         self._port = port
         self._host = host
         self._app = create_health_app(service_id)
+        self._sock: socket.socket | None = None
         self._server: uvicorn.Server | None = None
         self._task: asyncio.Task[None] | None = None
 
@@ -68,16 +70,31 @@ class HealthEndpoint:
         """Set the callable that returns the RFC-shaped health body as a dict."""
         self._app.state.health_provider = provider
 
+    def _bind(self) -> socket.socket:
+        """Bind the listening socket here: uvicorn would call sys.exit() on a busy port."""
+        sock = socket.socket(socket.AF_INET6 if ":" in self._host else socket.AF_INET)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind((self._host, self._port))
+        except OSError as exc:
+            sock.close()
+            logger.error(
+                "health_endpoint_bind_failed", host=self._host, port=self._port, error=str(exc)
+            )
+            raise
+        return sock
+
     async def start(self) -> None:
-        """Start the uvicorn server as an asyncio task."""
-        config = uvicorn.Config(
-            self._app,
-            host=self._host,
-            port=self._port,
-            log_level="warning",
-        )
+        """Start the uvicorn server as an asyncio task.
+
+        Raises OSError if the address cannot be bound.
+        """
+        self._sock = self._bind()
+        config = uvicorn.Config(self._app, log_level="warning")
         self._server = uvicorn.Server(config)
-        self._task = asyncio.create_task(self._server.serve(), name="health-endpoint")
+        self._task = asyncio.create_task(
+            self._server.serve(sockets=[self._sock]), name="health-endpoint"
+        )
         self._task.add_done_callback(self._on_task_done)
         logger.info("health_endpoint_started", port=self._port)
 
@@ -99,3 +116,6 @@ class HealthEndpoint:
             except (TimeoutError, asyncio.CancelledError):
                 self._task.cancel()
                 await asyncio.gather(self._task, return_exceptions=True)
+        if self._sock:
+            # uvicorn closes it in its shutdown, which does not run if the task never did
+            self._sock.close()
