@@ -111,6 +111,41 @@ class TestGapDetection:
         await detector._check_gaps()
         assert [(a.alert_type, a.asset) for a in alerts] == [("DATA_GAP", "ETH/USDT")]
 
+    async def test_alert_once_per_gap_and_resolved(
+        self, detector: GapDetector, alerts: list, clock: FakeClock
+    ) -> None:
+        detector.record_event("binance:exchange", "BTC/USDT", EventType.TICK)
+        for _ in range(60):  # 10 minutes without events
+            clock.advance(10)
+            await detector._check_gaps()
+        assert [a.alert_type for a in alerts] == ["DATA_GAP"]
+
+        detector.record_event("binance:exchange", "BTC/USDT", EventType.TICK)
+        await detector._check_gaps()
+        await detector._check_gaps()
+
+        assert [a.alert_type for a in alerts] == ["DATA_GAP", "DATA_GAP_RESOLVED"]
+        resolved = alerts[1]
+        assert resolved.severity.value == "LOW"
+        assert (resolved.adapter_id, resolved.asset) == ("binance:exchange", "BTC/USDT")
+        # Detected at the first check (10 s), resolved at 600 s.
+        assert resolved.message == (
+            "TICK events resumed for BTC/USDT from binance:exchange after 590s"
+        )
+
+    async def test_gap_reopens_after_resolution(
+        self, detector: GapDetector, alerts: list, clock: FakeClock
+    ) -> None:
+        detector.record_event("binance:exchange", "BTC/USDT", EventType.TICK)
+        clock.advance(10)
+        await detector._check_gaps()
+        detector.record_event("binance:exchange", "BTC/USDT", EventType.TICK)
+        await detector._check_gaps()
+        clock.advance(10)
+        await detector._check_gaps()
+
+        assert [a.alert_type for a in alerts] == ["DATA_GAP", "DATA_GAP_RESOLVED", "DATA_GAP"]
+
     async def test_colon_in_asset_is_preserved(
         self, detector: GapDetector, alerts: list, clock: FakeClock
     ) -> None:

@@ -47,6 +47,7 @@ class GapDetector:
         self._check_interval = check_interval
         self._health_callback = health_callback
         self._last_event_times: dict[GapKey, datetime] = {}
+        self._open_gaps: dict[GapKey, datetime] = {}  # stream -> when the gap was detected
         self._malformed_counts: dict[str, list[datetime]] = {}
         self._running = False
         self._task: asyncio.Task[None] | None = None
@@ -100,24 +101,41 @@ class GapDetector:
                 logger.error("gap_detector_check_error", exc_info=True)
 
     async def _check_gaps(self) -> None:
-        """Check all tracked streams for data gaps."""
+        """Alert once when a stream goes quiet, and once when its events resume."""
         now = datetime.now(UTC)
         for key, last_time in list(self._last_event_times.items()):
-            gap_seconds = (now - last_time).total_seconds()
+            age = (now - last_time).total_seconds()
             threshold = self._gap_threshold * self._THRESHOLD_FACTORS[key.event_type]
-            if gap_seconds > threshold:
-                alert = HealthAlert(
-                    alert_type="DATA_GAP",
-                    adapter_id=key.adapter_id,
-                    asset=key.asset,
-                    severity=Severity.HIGH,
-                    timestamp=now,
-                    message=(
-                        f"No {key.event_type.value} events for {key.asset} from {key.adapter_id} "
-                        f"for {gap_seconds:.0f}s (threshold {threshold:.0f}s)"
-                    ),
+            if age > threshold and key not in self._open_gaps:
+                self._open_gaps[key] = now
+                await self._emit_alert(
+                    HealthAlert(
+                        alert_type="DATA_GAP",
+                        adapter_id=key.adapter_id,
+                        asset=key.asset,
+                        severity=Severity.HIGH,
+                        timestamp=now,
+                        message=(
+                            f"No {key.event_type.value} events for {key.asset} "
+                            f"from {key.adapter_id} for {age:.0f}s (threshold {threshold:.0f}s)"
+                        ),
+                    )
                 )
-                await self._emit_alert(alert)
+            elif age <= threshold and key in self._open_gaps:
+                open_seconds = (now - self._open_gaps.pop(key)).total_seconds()
+                await self._emit_alert(
+                    HealthAlert(
+                        alert_type="DATA_GAP_RESOLVED",
+                        adapter_id=key.adapter_id,
+                        asset=key.asset,
+                        severity=Severity.LOW,
+                        timestamp=now,
+                        message=(
+                            f"{key.event_type.value} events resumed for {key.asset} "
+                            f"from {key.adapter_id} after {open_seconds:.0f}s"
+                        ),
+                    )
+                )
 
     async def _check_malformed_rates(self) -> None:
         """Check malformed event rates per adapter."""
