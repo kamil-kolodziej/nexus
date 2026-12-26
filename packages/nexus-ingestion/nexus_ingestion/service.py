@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import structlog
+from nexus_common.monitoring.version import package_version
 from nexus_common.schemas.enums import EventType, Severity
 from nexus_common.schemas.health_alert import AdapterHealth, HealthAlert
 from nexus_common.schemas.market_event import MarketEvent
@@ -96,8 +97,6 @@ class IngestionService:
 
     def _get_health(self) -> dict[str, Any]:
         """Return RFC-shaped health body."""
-        from importlib.metadata import PackageNotFoundError, version
-
         checks: dict[str, dict[str, Any]] = {}
 
         # adapter:connections — degraded if some unhealthy, error if all down.
@@ -144,10 +143,7 @@ class IngestionService:
         worst = max((severities[c["status"]] for c in checks.values()), default=0)
         status = ("ok", "degraded", "error")[worst]
 
-        try:
-            pkg_version = version("nexus-ingestion")
-        except PackageNotFoundError:
-            pkg_version = "unknown"
+        pkg_version = package_version("nexus-ingestion")
 
         return {
             "status": status,

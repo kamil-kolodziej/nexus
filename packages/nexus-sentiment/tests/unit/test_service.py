@@ -765,10 +765,16 @@ class TestSentimentServiceGetHealth:
         # Patch the global `version` import lookup used inside _get_health.
         import importlib.metadata as md
 
+        from nexus_common.monitoring.version import package_version
+
         monkeypatch.setattr(md, "version", raise_missing)
 
         svc = _make_service()
-        body = svc._get_health()
+        package_version.cache_clear()  # the lookup is cached for the life of the process
+        try:
+            body = svc._get_health()
+        finally:
+            package_version.cache_clear()
         assert body["version"] == "unknown"
 
 
