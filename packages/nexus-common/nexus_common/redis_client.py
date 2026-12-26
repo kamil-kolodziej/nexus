@@ -26,6 +26,7 @@ async def create_redis_client(
     url: str = "redis://localhost:6379",
     *,
     decode_responses: bool = True,
+    encoding_errors: str = "strict",
     max_retries: int = 3,
     socket_timeout: float | None = 10.0,
     socket_connect_timeout: float | None = 5.0,
@@ -36,11 +37,14 @@ async def create_redis_client(
     7.x, 5 s in 8.x). ``socket_timeout`` must exceed the block time of any blocking read made with
     the client. Connection and timeout errors are retried up to ``max_retries`` times; a command
     may be retried after the server already executed it, so ``XADD`` is at-least-once.
+    With ``encoding_errors="strict"`` a reply that is not valid UTF-8 makes the whole command raise;
+    a consumer that must get past such entries passes "replace".
     """
     retry = Retry(ExponentialBackoff(), retries=max_retries)
     client: Redis[str] = Redis.from_url(  # type: ignore[call-overload]
         url,
         decode_responses=decode_responses,
+        encoding_errors=encoding_errors,
         socket_timeout=socket_timeout,
         socket_connect_timeout=socket_connect_timeout,
         retry=retry,

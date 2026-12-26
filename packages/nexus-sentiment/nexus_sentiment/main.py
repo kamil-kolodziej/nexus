@@ -63,9 +63,11 @@ async def run() -> None:
         sys.exit(1)
 
     # Create Redis connection
-    # No retries: a repeated EXEC would publish the scores of an article twice
+    # No retries: a repeated EXEC would publish the scores of an article twice.
+    # Replace invalid UTF-8: raising would block the sweep at such an entry forever.
     redis = await create_redis_client(
         config.redis_url.get_secret_value(),
+        encoding_errors="replace",
         max_retries=0,
         socket_timeout=config.redis_socket_timeout,
     )

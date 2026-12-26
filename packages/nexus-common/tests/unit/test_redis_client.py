@@ -122,6 +122,20 @@ class TestCreateRedisClient:
         assert call_kwargs["decode_responses"] is False
 
     @pytest.mark.asyncio
+    async def test_encoding_errors_are_strict_unless_requested(self) -> None:
+        mock_client = AsyncMock()
+
+        with patch("nexus_common.redis_client.Redis") as mock_redis_cls:
+            mock_redis_cls.from_url.return_value = mock_client
+            await create_redis_client()
+            default_kwargs = mock_redis_cls.from_url.call_args[1]
+            await create_redis_client(encoding_errors="replace")
+            explicit_kwargs = mock_redis_cls.from_url.call_args[1]
+
+        assert default_kwargs["encoding_errors"] == "strict"
+        assert explicit_kwargs["encoding_errors"] == "replace"
+
+    @pytest.mark.asyncio
     async def test_socket_timeouts_are_always_explicit(self) -> None:
         mock_client = AsyncMock()
 
