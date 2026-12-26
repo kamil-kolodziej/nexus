@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
+import tomllib
 from typing import Any, Literal
 
 from nexus_common.config import StrList, resolve_config_path, warn_unknown_toml_keys
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
-    import tomli as tomllib  # type: ignore[no-redef]
 
 # Keys of the [sentiment] TOML section; each one sets the field of the same name.
 # Keys not listed here are reported as unknown.
