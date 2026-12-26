@@ -239,3 +239,23 @@ class TestSharedSections:
 
         assert config.redis_url.get_secret_value() == "redis://own:1"
         assert config.timescaledb_dsn.get_secret_value() == "postgresql://own/x"
+
+    def test_input_stream_defaults_to_redis_news_events_stream(self, monkeypatch, tmp_path):
+        _use_toml(tmp_path, monkeypatch, '[redis]\nnews_events_stream = "prod:news"\n')
+        from nexus_sentiment.config import SentimentConfig
+
+        assert SentimentConfig().input_stream == "prod:news"
+
+    def test_sentiment_input_stream_beats_redis_section(self, monkeypatch, tmp_path):
+        _use_toml(
+            tmp_path,
+            monkeypatch,
+            '[sentiment]\ninput_stream = "own:news"\n[redis]\nnews_events_stream = "prod:news"\n',
+        )
+        from nexus_sentiment.config import SentimentConfig
+
+        assert SentimentConfig().input_stream == "own:news"
+
+        monkeypatch.setenv("NEXUS_INPUT_STREAM", "env:news")
+
+        assert SentimentConfig().input_stream == "env:news"

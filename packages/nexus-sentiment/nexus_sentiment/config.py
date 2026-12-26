@@ -44,6 +44,8 @@ _TOML_KEYS = (
 _TOML_FALLBACKS = {
     "redis_url": ("redis", "url"),
     "timescaledb_dsn": ("timescaledb", "dsn"),
+    # The stream that the ingestion service writes news to.
+    "input_stream": ("redis", "news_events_stream"),
 }
 
 
