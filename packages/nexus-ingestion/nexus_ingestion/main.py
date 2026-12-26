@@ -81,20 +81,24 @@ async def run() -> None:
     health_endpoint = HealthEndpoint(port=config.health_port, host=config.health_host)
     service.set_health_endpoint(health_endpoint)
 
-    # Create and register exchange adapter
-    exchange_adapter = ExchangeAdapter(
-        config.exchange_id,
-        api_key=config.exchange_api_key,
-        api_secret=config.exchange_api_secret,
-        sandbox=config.exchange_sandbox,
-        assets=config.subscribed_assets,
-        timestamp_tolerance=config.timestamp_tolerance,
-        event_callback=service.handle_event,
-        health_callback=service.handle_health_alert,
-    )
-    service.register_adapter(exchange_adapter)
-    for asset, event_type in exchange_adapter.expected_streams():
-        gap_detector.expect(exchange_adapter.adapter_id, asset, event_type)
+    # Create and register the exchange adapter. Without assets it has nothing to watch: run()
+    # would return at once, which the supervisor treats as a crash.
+    if config.subscribed_assets:
+        exchange_adapter = ExchangeAdapter(
+            config.exchange_id,
+            api_key=config.exchange_api_key,
+            api_secret=config.exchange_api_secret,
+            sandbox=config.exchange_sandbox,
+            assets=config.subscribed_assets,
+            timestamp_tolerance=config.timestamp_tolerance,
+            event_callback=service.handle_event,
+            health_callback=service.handle_health_alert,
+        )
+        service.register_adapter(exchange_adapter)
+        for asset, event_type in exchange_adapter.expected_streams():
+            gap_detector.expect(exchange_adapter.adapter_id, asset, event_type)
+    else:
+        logger.info("exchange_adapter_disabled", reason="no subscribed assets")
 
     # Register news adapters
     for news_source in config.news_sources:

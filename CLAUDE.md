@@ -82,7 +82,8 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   as JSON). Syrupy snapshots in `tests/contract/__snapshots__/` pin it; a snapshot diff is a breaking change.
 - **Adapters** subclass `BaseAdapter` (`connect / subscribe / run / stop`) and reach the rest of the service only
   through the injected `event_callback` and `health_callback`. Emit with `await self._emit_event(event)` (counts the
-  event, accepts sync or async callbacks). Adapters never import publishers or writers; `main.py` wires everything.
+  event, accepts sync or async callbacks). Adapters never import publishers or writers; `main.py` wires everything
+  (and registers no exchange adapter when `subscribed_assets` is empty).
 - **Data gaps**: `main.py` registers every subscribed stream with `GapDetector.expect` (from
   `ExchangeAdapter.expected_streams()`), so one that never delivers is reported too. A stream is adapter + asset +
   event type; its threshold is `gap_threshold` times 1 (ticker, order book), 3 (1m candles) or 5 (trades). Other event
