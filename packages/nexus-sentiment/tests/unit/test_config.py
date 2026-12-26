@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from pydantic import ValidationError
+from structlog.testing import capture_logs
 
 
 @pytest.fixture(autouse=True)
@@ -306,3 +307,70 @@ class TestValidation:
         from nexus_sentiment.config import SentimentConfig
 
         assert SentimentConfig().active_assets == ["BTC/USDT", "ETH/USDT"]
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"redis_url": ["redis://:SECRET@x"]},
+            {"timescaledb_dsn": {"password": "SECRET"}},  # pragma: allowlist secret
+        ],
+    )
+    def test_validation_error_does_not_show_input_values(self, monkeypatch, tmp_path, kwargs):
+        monkeypatch.chdir(tmp_path)
+        from nexus_sentiment.config import SentimentConfig
+
+        with pytest.raises(ValidationError) as excinfo:
+            SentimentConfig(**kwargs)
+
+        assert "SECRET" not in str(excinfo.value)
+        assert "input_value" not in str(excinfo.value)
+
+
+class TestUnknownToml:
+    def test_unknown_toml_key_warns(self, monkeypatch, tmp_path):
+        _use_toml(tmp_path, monkeypatch, "[sentiment]\ntypo_key = 1\n")
+        from nexus_sentiment.config import SentimentConfig
+
+        with capture_logs() as logs:
+            SentimentConfig()
+
+        assert [(log["event"], log["section"], log["key"]) for log in logs] == [
+            ("toml_unknown_key", "sentiment", "typo_key")
+        ]
+
+    def test_unknown_toml_section_warns(self, monkeypatch, tmp_path):
+        _use_toml(tmp_path, monkeypatch, '[sentimnet]\nprocessor_type = "finbert"\n')
+        from nexus_sentiment.config import SentimentConfig
+
+        with capture_logs() as logs:
+            SentimentConfig()
+
+        assert [(log["event"], log["section"]) for log in logs] == [
+            ("toml_unknown_section", "sentimnet")
+        ]
+
+    def test_sentiment_section_that_is_not_a_table_warns(self, monkeypatch, tmp_path):
+        _use_toml(tmp_path, monkeypatch, 'sentiment = "finbert"\n')
+        from nexus_sentiment.config import SentimentConfig
+
+        with capture_logs() as logs:
+            SentimentConfig()
+
+        assert [(log["event"], log["section"]) for log in logs] == [
+            ("toml_section_not_a_table", "sentiment")
+        ]
+
+    def test_ingestion_sections_not_warned(self, monkeypatch, tmp_path):
+        _use_toml(
+            tmp_path,
+            monkeypatch,
+            '[exchange]\nid = "kraken"\n[redis]\nbuffer_max = 1\n[timescaledb]\nqueue_maxsize = 1\n'
+            "[news]\npoll_interval = 1\n[monitoring]\ngap_threshold = 1\n"
+            "[supervisor]\nmax_restart_attempts = 1\n",
+        )
+        from nexus_sentiment.config import SentimentConfig
+
+        with capture_logs() as logs:
+            SentimentConfig()
+
+        assert logs == []

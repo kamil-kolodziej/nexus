@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from nexus_common.config import StrList, resolve_config_path
+from nexus_common.config import StrList, resolve_config_path, warn_unknown_toml_keys
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -40,6 +40,10 @@ _TOML_KEYS = (
     "health_port",
     "log_env",
 )
+# Sections that only the ingestion service checks for unknown keys.
+_INGESTION_SECTIONS = frozenset(
+    {"exchange", "redis", "timescaledb", "news", "monitoring", "supervisor"}
+)
 # Field -> (section, key) of a shared section, used when [sentiment] does not set the field.
 _TOML_FALLBACKS = {
     "redis_url": ("redis", "url"),
@@ -55,6 +59,8 @@ class SentimentConfig(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="NEXUS_",
         env_nested_delimiter="__",
+        # A startup traceback must not show credentials.
+        hide_input_in_errors=True,
     )
 
     # Processor
@@ -127,6 +133,10 @@ class SentimentConfig(BaseSettings):
 
         with config_path.open("rb") as fh:
             raw = tomllib.load(fh)
+
+        warn_unknown_toml_keys(
+            raw, owned={"sentiment": _TOML_KEYS}, foreign_sections=_INGESTION_SECTIONS
+        )
 
         sentiment = raw.get("sentiment")
         settings: dict[str, Any] = {}
