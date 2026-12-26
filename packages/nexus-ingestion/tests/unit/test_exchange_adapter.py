@@ -11,7 +11,7 @@ import inspect
 import json
 import sys
 import time
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import ccxt
 import pytest
@@ -1036,6 +1036,62 @@ class TestRun:
         adapter._logger.error.assert_called_once_with(
             "watch_task_failed", task="watch_ticker:BTC/USDT", error_type="RuntimeError"
         )
+
+    @pytest.mark.asyncio
+    async def test_run_raises_when_a_watch_task_crashes(self) -> None:
+        """The supervisor can only restart an adapter whose run() raises."""
+        adapter = ExchangeAdapter("binance", sandbox=True)
+        completed: list[str] = []
+
+        async def crash(asset: str) -> None:
+            raise RuntimeError("bug in the watch loop")
+
+        async def finish(asset: str) -> None:
+            await asyncio.sleep(0.01)  # still running when the sibling crashes
+            completed.append(asset)
+
+        with (
+            patch.object(adapter, "_watch_ticker", crash),
+            patch.object(adapter, "_watch_order_book", finish),
+            patch.object(adapter, "_watch_trades", finish),
+            patch.object(adapter, "_watch_ohlcv", finish),
+            pytest.raises(RuntimeError, match="bug in the watch loop"),
+        ):
+            await adapter.run()
+
+        assert completed == ["BTC/USDT"] * 3
+
+    @pytest.mark.asyncio
+    async def test_crashed_watch_task_is_logged_while_other_streams_run(self) -> None:
+        adapter = ExchangeAdapter("binance", sandbox=True)
+        adapter._logger = MagicMock()
+        never_set = asyncio.Event()
+
+        async def crash(asset: str) -> None:
+            raise RuntimeError("apiKey=topsecret")
+
+        async def block(asset: str) -> None:
+            await never_set.wait()
+
+        with (
+            patch.object(adapter, "_watch_ticker", crash),
+            patch.object(adapter, "_watch_order_book", block),
+            patch.object(adapter, "_watch_trades", block),
+            patch.object(adapter, "_watch_ohlcv", block),
+        ):
+            runner = asyncio.create_task(adapter.run())
+            for _ in range(5):
+                await asyncio.sleep(0)
+            logged_while_running = list(adapter._logger.error.call_args_list)
+            still_running = not runner.done()
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+
+        assert still_running
+        assert logged_while_running == [
+            call("watch_task_failed", task="watch_ticker:BTC/USDT", error_type="RuntimeError")
+        ]
+        assert adapter._logger.error.call_count == 1  # not reported again when run() ends
 
     @staticmethod
     def _exchange_failing_on_close() -> MagicMock:

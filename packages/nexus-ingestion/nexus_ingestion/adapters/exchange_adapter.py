@@ -109,7 +109,11 @@ class ExchangeAdapter(BaseAdapter):
         return [(asset, event_type) for asset in self._assets for event_type in event_types]
 
     async def run(self) -> None:
-        """Main event loop — watch all configured streams concurrently."""
+        """Main event loop — watch all configured streams concurrently.
+
+        A watch task that crashes does not stop the others; its exception is raised once all
+        have ended, so that the supervisor restarts the adapter.
+        """
         self._running = True
         self._stopping = False
         self._stream_reconnect_attempts.clear()
@@ -126,25 +130,36 @@ class ExchangeAdapter(BaseAdapter):
             )
             tasks.append(asyncio.create_task(self._watch_ohlcv(asset), name=f"watch_ohlcv:{asset}"))
 
+        for task in tasks:
+            task.add_done_callback(self._log_failed_task)
+
         try:
             if tasks:
                 await asyncio.wait(tasks, return_when=asyncio.ALL_COMPLETED)
+            for task in tasks:
+                if not task.cancelled() and (exc := task.exception()) is not None:
+                    raise exc
         finally:
             # Cancelling run() does not cancel the tasks it created.
             await self._cancel_tasks(tasks)
 
     async def _cancel_tasks(self, tasks: list[asyncio.Task[None]]) -> None:
-        """Cancel the unfinished tasks, wait until all have ended and report the failed ones."""
+        """Cancel the unfinished tasks and wait until all have ended."""
         for task in tasks:
             if not task.done():
                 task.cancel()
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-        for task, result in zip(tasks, results, strict=True):
-            if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
-                # Only the type: the text of an exchange error can quote a signed request URL.
-                self._logger.error(
-                    "watch_task_failed", task=task.get_name(), error_type=type(result).__name__
-                )
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _log_failed_task(self, task: asyncio.Task[None]) -> None:
+        """Done callback: report a watch task that crashed, while the other streams keep running."""
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            # Only the type: the text of an exchange error can quote a signed request URL.
+            self._logger.error(
+                "watch_task_failed", task=task.get_name(), error_type=type(exc).__name__
+            )
 
     async def stop(self) -> None:
         """Gracefully close the exchange connection."""
