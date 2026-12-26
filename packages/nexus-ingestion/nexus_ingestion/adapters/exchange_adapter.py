@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -51,11 +51,19 @@ class ExchangeAdapter(BaseAdapter):
         self._exchange: Any = None
         self._running = False
         self._stopping = False  # set by stop(): errors after it are part of the shutdown
-        self._stream_reconnect_attempts: dict[str, int] = {}
+        # Streams are keyed "<method>:<asset>". The adapter status is derived from these two.
+        self._stream_reconnect_attempts: dict[str, int] = {}  # consecutive failures, absent when 0
+        self._streams_ok: set[str] = set()  # returned data since their last failure
+        self._first_update_pending = False  # set by connect(): the first CONNECTED sends no alert
+        self._unhealthy_alerted = False  # RECONNECTING or DOWN was sent, RECOVERED is still owed
+        self._status = AdapterStatus.RECONNECTING  # nothing has been received yet
         self._logger = structlog.get_logger().bind(adapter_id=self.adapter_id)
 
     async def connect(self) -> None:
-        """Create and configure the ccxt.pro exchange instance."""
+        """Create and configure the ccxt.pro exchange instance.
+
+        No network is involved, so the status stays RECONNECTING until a stream returns data.
+        """
         import ccxt.pro as ccxtpro
 
         exchange_class = getattr(ccxtpro, self._exchange_id, None)
@@ -76,7 +84,10 @@ class ExchangeAdapter(BaseAdapter):
         if self._sandbox:
             self._exchange.set_sandbox_mode(True)
 
-        self.status = AdapterStatus.CONNECTED
+        self._stream_reconnect_attempts.clear()
+        self._streams_ok.clear()
+        self._first_update_pending = True
+        self.status = AdapterStatus.RECONNECTING
         self._logger.info(
             "exchange_adapter_connected",
             exchange_id=self._exchange_id,
@@ -145,67 +156,88 @@ class ExchangeAdapter(BaseAdapter):
             except Exception:
                 self._logger.warning("exchange_close_error", exc_info=True)
 
-    async def _watch_ticker(self, asset: str) -> None:
-        """Watch ticker (best bid/ask) for an asset."""
+    async def _watch_stream(
+        self,
+        method: str,
+        asset: str,
+        fetch: Callable[[], Awaitable[Any]],
+        handle: Callable[[Any], Awaitable[None]],
+    ) -> None:
+        """Watch one stream until the adapter stops; only errors of `fetch` count against it."""
         while self._running:
             try:
-                ticker = await self._exchange.watch_ticker(asset)
-                if self.status != AdapterStatus.CONNECTED:
-                    await self._transition_to_connected(f"watch_ticker:{asset}")
-                event = self._normalize_tick(asset, ticker)
-                if event:
-                    await self._emit_event(event)
+                data = await fetch()
             except asyncio.CancelledError:
                 break
-            except Exception as e:
-                await self._handle_watch_error("watch_ticker", asset, e)
+            except Exception as exc:
+                await self._handle_watch_error(method, asset, exc)
+                continue
+            try:
+                await self._mark_stream_ok(f"{method}:{asset}")
+                await handle(data)
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                # Our own or a downstream failure: the exchange stream itself works.
+                if self._stopping:
+                    continue
+                self.record_error()
+                self._logger.error(
+                    "watch_event_processing_failed", method=method, asset=asset, exc_info=True
+                )
+
+    async def _watch_ticker(self, asset: str) -> None:
+        """Watch ticker (best bid/ask) for an asset."""
+
+        async def handle(ticker: dict[str, Any]) -> None:
+            event = self._normalize_tick(asset, ticker)
+            if event:
+                await self._emit_event(event)
+
+        await self._watch_stream(
+            "watch_ticker", asset, lambda: self._exchange.watch_ticker(asset), handle
+        )
 
     async def _watch_order_book(self, asset: str) -> None:
         """Watch order book updates for an asset."""
-        while self._running:
-            try:
-                ob = await self._exchange.watch_order_book(asset)
-                if self.status != AdapterStatus.CONNECTED:
-                    await self._transition_to_connected(f"watch_order_book:{asset}")
-                event = self._normalize_order_book(asset, ob)
-                if event:
-                    await self._emit_event(event)
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                await self._handle_watch_error("watch_order_book", asset, e)
+
+        async def handle(ob: dict[str, Any]) -> None:
+            event = self._normalize_order_book(asset, ob)
+            if event:
+                await self._emit_event(event)
+
+        await self._watch_stream(
+            "watch_order_book", asset, lambda: self._exchange.watch_order_book(asset), handle
+        )
 
     async def _watch_trades(self, asset: str) -> None:
         """Watch trade executions for an asset."""
-        while self._running:
-            try:
-                trades = await self._exchange.watch_trades(asset)
-                if self.status != AdapterStatus.CONNECTED:
-                    await self._transition_to_connected(f"watch_trades:{asset}")
-                for trade in trades:
-                    event = self._normalize_trade(asset, trade)
-                    if event:
-                        await self._emit_event(event)
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                await self._handle_watch_error("watch_trades", asset, e)
+
+        async def handle(trades: list[dict[str, Any]]) -> None:
+            for trade in trades:
+                event = self._normalize_trade(asset, trade)
+                if event:
+                    await self._emit_event(event)
+
+        await self._watch_stream(
+            "watch_trades", asset, lambda: self._exchange.watch_trades(asset), handle
+        )
 
     async def _watch_ohlcv(self, asset: str) -> None:
         """Watch OHLCV candles for an asset."""
-        while self._running:
-            try:
-                ohlcv_list = await self._exchange.watch_ohlcv(asset, _CANDLE_TIMEFRAME)
-                if self.status != AdapterStatus.CONNECTED:
-                    await self._transition_to_connected(f"watch_ohlcv:{asset}")
-                for ohlcv in ohlcv_list:
-                    event = self._normalize_candle(asset, ohlcv)
-                    if event:
-                        await self._emit_event(event)
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                await self._handle_watch_error("watch_ohlcv", asset, e)
+
+        async def handle(ohlcv_list: list[list[Any]]) -> None:
+            for ohlcv in ohlcv_list:
+                event = self._normalize_candle(asset, ohlcv)
+                if event:
+                    await self._emit_event(event)
+
+        await self._watch_stream(
+            "watch_ohlcv",
+            asset,
+            lambda: self._exchange.watch_ohlcv(asset, _CANDLE_TIMEFRAME),
+            handle,
+        )
 
     def _normalize_tick(self, asset: str, ticker: dict[str, Any]) -> MarketEvent | None:
         """Normalize ccxt ticker to MarketEvent with Tick payload."""
@@ -381,28 +413,55 @@ class ExchangeAdapter(BaseAdapter):
         self.record_error()
         self._logger.warning("watch_error", method=method, asset=asset, error=str(error))
 
-        stream_key = f"{method}:{asset}"
-        try:
-            from ccxt.base.errors import ExchangeNotAvailable, NetworkError
+        # Every exception counts: a wrong symbol or a rejected key must escalate too.
+        key = f"{method}:{asset}"
+        await self._mark_stream_failed(key)
+        await asyncio.sleep(self._get_reconnect_delay(self._stream_reconnect_attempts[key]))
 
-            if isinstance(error, NetworkError | ExchangeNotAvailable):
-                if self.status == AdapterStatus.CONNECTED:
-                    self._stream_reconnect_attempts[stream_key] = 1
-                    await self._transition_to_reconnecting()
-                else:
-                    attempts = self._stream_reconnect_attempts.get(stream_key, 0) + 1
-                    self._stream_reconnect_attempts[stream_key] = attempts
-                    await self._check_and_transition_to_down(attempts)
-        except ImportError:
-            pass
+    def _derive_status(self) -> AdapterStatus:
+        """Adapter status that follows from the state of its streams."""
+        attempts = self._stream_reconnect_attempts
+        if any(count >= self._max_reconnect_attempts for count in attempts.values()):
+            return AdapterStatus.DOWN
+        if attempts:
+            return AdapterStatus.RECONNECTING
+        if self._streams_ok:
+            return AdapterStatus.CONNECTED
+        return AdapterStatus.RECONNECTING  # connecting: nothing received yet
 
-        attempt = self._stream_reconnect_attempts.get(stream_key, 0)
-        delay = self._get_reconnect_delay(attempt)
-        await asyncio.sleep(delay)
+    async def _mark_stream_ok(self, key: str) -> None:
+        """Record that a stream returned data."""
+        if key in self._streams_ok and key not in self._stream_reconnect_attempts:
+            return  # called for every message: nothing changed
+        self._stream_reconnect_attempts.pop(key, None)
+        self._streams_ok.add(key)
+        await self._apply_status(key)
+
+    async def _mark_stream_failed(self, key: str) -> None:
+        """Record one more consecutive failure of a stream."""
+        self._stream_reconnect_attempts[key] = self._stream_reconnect_attempts.get(key, 0) + 1
+        self._streams_ok.discard(key)
+        await self._apply_status(key)
+
+    async def _apply_status(self, key: str) -> None:
+        """Move the adapter to its derived status; alerts are sent only when it changes."""
+        new = self._derive_status()
+        if new == AdapterStatus.DOWN:
+            await self._check_and_transition_to_down(max(self._stream_reconnect_attempts.values()))
+        elif new == AdapterStatus.RECONNECTING:
+            if self._stream_reconnect_attempts and not self._unhealthy_alerted:
+                await self._transition_to_reconnecting()
+            elif self.status == AdapterStatus.DOWN:
+                # The stream at the limit works again, others still fail: same incident, no alert.
+                self.status = AdapterStatus.RECONNECTING
+                self._logger.info("adapter_down_to_reconnecting", stream=key)
+        elif self.status != AdapterStatus.CONNECTED:
+            await self._transition_to_connected(key)
 
     async def _transition_to_reconnecting(self) -> None:
         """Transition to RECONNECTING state and emit alert."""
         self.status = AdapterStatus.RECONNECTING
+        self._unhealthy_alerted = True
         if self._health_callback:
             alert = HealthAlert(
                 alert_type="ADAPTER_RECONNECTING",
@@ -421,6 +480,7 @@ class ExchangeAdapter(BaseAdapter):
             return
         if attempts >= self._max_reconnect_attempts:
             self.status = AdapterStatus.DOWN
+            self._unhealthy_alerted = True
             if self._health_callback:
                 alert = HealthAlert(
                     alert_type="ADAPTER_DOWN",
@@ -439,9 +499,13 @@ class ExchangeAdapter(BaseAdapter):
     async def _transition_to_connected(self, stream_key: str) -> None:
         """Transition back to CONNECTED after successful reconnection."""
         was_reconnecting = self.status in (AdapterStatus.RECONNECTING, AdapterStatus.DOWN)
+        recovered = self._unhealthy_alerted or (was_reconnecting and not self._first_update_pending)
+        # Cleared before the alert is awaited: a stream can fail meanwhile and start a new incident.
+        self._unhealthy_alerted = False
+        self._first_update_pending = False
         self.status = AdapterStatus.CONNECTED
         self._stream_reconnect_attempts.pop(stream_key, None)
-        if was_reconnecting and self._health_callback:
+        if recovered and self._health_callback:
             alert = HealthAlert(
                 alert_type="ADAPTER_RECOVERED",
                 adapter_id=self.adapter_id,

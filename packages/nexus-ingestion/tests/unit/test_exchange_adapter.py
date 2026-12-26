@@ -9,12 +9,14 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import sys
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import ccxt
 import pytest
 from nexus_common.schemas.enums import AdapterStatus, EventType
+from nexus_common.schemas.health_alert import HealthAlert
 from nexus_common.schemas.market_event import MarketEvent
 from nexus_ingestion.adapters.exchange_adapter import ExchangeAdapter
 
@@ -360,8 +362,29 @@ class _FlakyExchange:
         self._closed.set()
 
 
+async def _connect(adapter: ExchangeAdapter) -> None:
+    """Run connect() against a fake ccxt.pro."""
+    mock_ccxtpro = MagicMock()
+    mock_ccxtpro.binance = MagicMock(return_value=MagicMock())
+    with patch.dict(sys.modules, {"ccxt.pro": mock_ccxtpro}):
+        await adapter.connect()
+
+
 class TestReconnectionStateTransitions:
     """US2: Adapter state transitions and health alert emission on reconnection."""
+
+    @pytest.mark.asyncio
+    async def test_new_adapter_not_connected_and_first_update_is_silent(self) -> None:
+        alerts: list = []
+        adapter = ExchangeAdapter("binance", health_callback=alerts.append)
+        assert adapter.status == AdapterStatus.RECONNECTING
+
+        await _connect(adapter)
+        assert adapter.status == AdapterStatus.RECONNECTING
+
+        await adapter._mark_stream_ok("watch_ticker:BTC/USDT")
+        assert adapter.status == AdapterStatus.CONNECTED
+        assert alerts == []
 
     @pytest.mark.asyncio
     async def test_network_error_reconnect(self) -> None:
@@ -376,7 +399,7 @@ class TestReconnectionStateTransitions:
         exchange = _FlakyExchange()
         adapter._exchange = exchange
         adapter._get_reconnect_delay = lambda attempt: 0.0  # no real backoff
-        assert adapter.status == AdapterStatus.CONNECTED
+        assert adapter.status == AdapterStatus.RECONNECTING  # nothing received yet
 
         task = asyncio.create_task(adapter.run())
         try:
@@ -515,6 +538,241 @@ class TestReconnectionStateTransitions:
         assert "watch_ticker:BTC/USDT" not in adapter._stream_reconnect_attempts
         assert adapter._stream_reconnect_attempts["watch_order_book:BTC/USDT"] == 2
 
+    @staticmethod
+    async def _fail(adapter: ExchangeAdapter, method: str, error: Exception | None = None) -> float:
+        """Report one failed watch call and return the backoff delay it asked for."""
+        with patch("asyncio.sleep", new_callable=AsyncMock) as sleep:
+            await adapter._handle_watch_error(
+                method, "BTC/USDT", error or ccxt.NetworkError("stream down")
+            )
+        sleep.assert_awaited_once()
+        return sleep.await_args.args[0]
+
+    @pytest.mark.asyncio
+    async def test_connected_to_reconnecting_on_network_error(self) -> None:
+        alerts: list = []
+        adapter = ExchangeAdapter("binance", health_callback=alerts.append)
+        await _connect(adapter)
+        assert adapter.status != AdapterStatus.CONNECTED
+
+        await adapter._mark_stream_ok("watch_ticker:BTC/USDT")
+        assert adapter.status == AdapterStatus.CONNECTED
+        assert alerts == []
+
+        await self._fail(adapter, "watch_ticker", ccxt.NetworkError("disconnected"))
+        assert adapter.status == AdapterStatus.RECONNECTING
+        assert [a.alert_type for a in alerts] == ["ADAPTER_RECONNECTING"]
+
+    @pytest.mark.asyncio
+    async def test_one_failing_stream_escalates_to_down_while_others_healthy(self) -> None:
+        alerts: list = []
+        adapter = ExchangeAdapter(
+            "binance", max_reconnect_attempts=3, health_callback=alerts.append
+        )
+        await _connect(adapter)
+
+        counters = []
+        for _ in range(3):
+            await adapter._mark_stream_ok("watch_ticker:BTC/USDT")
+            await self._fail(adapter, "watch_trades")
+            counters.append(adapter._stream_reconnect_attempts["watch_trades:BTC/USDT"])
+
+        assert counters == [1, 2, 3]
+        assert adapter.status == AdapterStatus.DOWN
+        assert [a.alert_type for a in alerts] == ["ADAPTER_RECONNECTING", "ADAPTER_DOWN"]
+
+    @pytest.mark.asyncio
+    async def test_no_flapping_alerts(self) -> None:
+        alerts: list = []
+        adapter = ExchangeAdapter("binance", health_callback=alerts.append)
+        await _connect(adapter)
+
+        for _ in range(3):
+            await self._fail(adapter, "watch_trades")
+            for _ in range(50):
+                await adapter._mark_stream_ok("watch_ticker:BTC/USDT")
+
+        assert adapter._stream_reconnect_attempts == {"watch_trades:BTC/USDT": 3}
+        assert adapter.status == AdapterStatus.RECONNECTING
+        assert [a.alert_type for a in alerts] == ["ADAPTER_RECONNECTING"]
+
+    @pytest.mark.asyncio
+    async def test_backoff_uses_failing_streams_own_counter(self) -> None:
+        adapter = ExchangeAdapter("binance")
+        delays = []
+        for _ in range(7):
+            await adapter._mark_stream_ok("watch_ticker:BTC/USDT")
+            delays.append(await self._fail(adapter, "watch_trades"))
+        assert delays == [2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0]
+
+    @pytest.mark.asyncio
+    async def test_counter_cleared_on_success_even_if_connected(self) -> None:
+        adapter = ExchangeAdapter("binance")
+        adapter._stream_reconnect_attempts["watch_trades:BTC/USDT"] = 2
+        adapter.status = AdapterStatus.CONNECTED
+
+        await adapter._mark_stream_ok("watch_trades:BTC/USDT")
+
+        assert adapter._stream_reconnect_attempts == {}
+
+    @pytest.mark.asyncio
+    async def test_recovered_sent_once_when_last_failing_stream_recovers(self) -> None:
+        alerts: list = []
+        adapter = ExchangeAdapter("binance", health_callback=alerts.append)
+        await _connect(adapter)
+        await self._fail(adapter, "watch_trades")
+        await self._fail(adapter, "watch_ohlcv")
+
+        await adapter._mark_stream_ok("watch_trades:BTC/USDT")
+        assert adapter.status == AdapterStatus.RECONNECTING
+        assert [a.alert_type for a in alerts] == ["ADAPTER_RECONNECTING"]
+
+        await adapter._mark_stream_ok("watch_ohlcv:BTC/USDT")
+        await adapter._mark_stream_ok("watch_trades:BTC/USDT")
+        assert adapter.status == AdapterStatus.CONNECTED
+        assert [a.alert_type for a in alerts] == ["ADAPTER_RECONNECTING", "ADAPTER_RECOVERED"]
+
+    @pytest.mark.asyncio
+    async def test_down_to_reconnecting_is_silent_while_another_stream_still_fails(self) -> None:
+        alerts: list = []
+        adapter = ExchangeAdapter(
+            "binance", max_reconnect_attempts=2, health_callback=alerts.append
+        )
+        await _connect(adapter)
+        await self._fail(adapter, "watch_trades")
+        await self._fail(adapter, "watch_trades")
+        await self._fail(adapter, "watch_ohlcv")
+        assert adapter.status == AdapterStatus.DOWN
+
+        await adapter._mark_stream_ok("watch_trades:BTC/USDT")
+
+        assert adapter.status == AdapterStatus.RECONNECTING
+        assert [a.alert_type for a in alerts] == ["ADAPTER_RECONNECTING", "ADAPTER_DOWN"]
+
+    @pytest.mark.asyncio
+    async def test_bad_symbol_counts_backs_off_and_ends_down(self) -> None:
+        """A configuration error is not a NetworkError but must escalate the same way."""
+        alerts: list = []
+        adapter = ExchangeAdapter(
+            "binance", max_reconnect_attempts=3, health_callback=alerts.append
+        )
+        await _connect(adapter)
+
+        error = ccxt.BadSymbol("binance does not have market symbol BTC/USDTT")
+        delays = [await self._fail(adapter, "watch_ticker", error) for _ in range(4)]
+
+        assert delays == [2.0, 4.0, 8.0, 16.0]
+        assert adapter.status == AdapterStatus.DOWN
+        assert [a.alert_type for a in alerts] == ["ADAPTER_RECONNECTING", "ADAPTER_DOWN"]
+
+    @pytest.mark.asyncio
+    async def test_failure_during_first_update_phase_alerts_reconnecting_once(self) -> None:
+        alerts: list = []
+        adapter = ExchangeAdapter("binance", health_callback=alerts.append)
+        await _connect(adapter)
+
+        await self._fail(adapter, "watch_ticker")
+        await self._fail(adapter, "watch_trades")
+        assert [a.alert_type for a in alerts] == ["ADAPTER_RECONNECTING"]
+
+        await adapter._mark_stream_ok("watch_ticker:BTC/USDT")
+        await adapter._mark_stream_ok("watch_trades:BTC/USDT")
+        assert [a.alert_type for a in alerts] == ["ADAPTER_RECONNECTING", "ADAPTER_RECOVERED"]
+
+    @pytest.mark.asyncio
+    async def test_recovered_sent_after_restart_following_down(self) -> None:
+        alerts: list = []
+        adapter = ExchangeAdapter(
+            "binance", max_reconnect_attempts=1, health_callback=alerts.append
+        )
+        await _connect(adapter)
+        await self._fail(adapter, "watch_ticker")
+        assert [a.alert_type for a in alerts] == ["ADAPTER_DOWN"]
+
+        await _connect(adapter)  # the supervisor restarts the adapter
+        assert adapter.status == AdapterStatus.RECONNECTING
+        await adapter._mark_stream_ok("watch_ticker:BTC/USDT")
+
+        assert adapter.status == AdapterStatus.CONNECTED
+        assert [a.alert_type for a in alerts] == ["ADAPTER_DOWN", "ADAPTER_RECOVERED"]
+
+    @pytest.mark.asyncio
+    async def test_failure_while_recovered_alert_is_sent_starts_a_new_incident(self) -> None:
+        """Publishing an alert takes time; another stream can fail before it returns."""
+        alerts: list[str] = []
+
+        async def publish(alert: HealthAlert) -> None:
+            alerts.append(alert.alert_type)
+            if alert.alert_type == "ADAPTER_RECOVERED":
+                await self._fail(adapter, "watch_ohlcv")
+
+        adapter = ExchangeAdapter("binance", health_callback=publish)
+        await _connect(adapter)
+        await self._fail(adapter, "watch_trades")
+        await adapter._mark_stream_ok("watch_trades:BTC/USDT")
+
+        assert adapter.status == AdapterStatus.RECONNECTING
+        assert alerts == ["ADAPTER_RECONNECTING", "ADAPTER_RECOVERED", "ADAPTER_RECONNECTING"]
+
+    @staticmethod
+    def _exchange_with_ticks(adapter: ExchangeAdapter, count: int) -> MagicMock:
+        """An exchange whose ticker works; the adapter stops with the last of `count` ticks."""
+        calls = 0
+
+        async def watch_ticker(asset: str) -> dict:
+            nonlocal calls
+            calls += 1
+            if calls == count:
+                adapter._running = False
+            now_ms = int(time.time() * 1000)
+            return {"bid": 100.0, "ask": 101.0, "last": 100.5, "timestamp": now_ms}
+
+        return MagicMock(watch_ticker=watch_ticker)
+
+    @pytest.mark.asyncio
+    async def test_processing_error_does_not_mark_stream_failed(self) -> None:
+        """A failing consumer of the events is not an exchange outage."""
+        alerts: list = []
+
+        def failing_event_callback(event: MarketEvent) -> None:
+            raise RuntimeError("redis is down")
+
+        adapter = ExchangeAdapter(
+            "binance", event_callback=failing_event_callback, health_callback=alerts.append
+        )
+        await _connect(adapter)
+        adapter._exchange = self._exchange_with_ticks(adapter, 1)
+        adapter._running = True
+
+        with patch("asyncio.sleep", new_callable=AsyncMock) as sleep:
+            await adapter._watch_ticker("BTC/USDT")
+
+        assert adapter._stream_reconnect_attempts == {}
+        assert adapter._error_count == 1
+        assert adapter.status == AdapterStatus.CONNECTED
+        assert alerts == []
+        sleep.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_failing_recovery_alert_does_not_end_the_stream(self) -> None:
+        events: list[MarketEvent] = []
+
+        def failing_health_callback(alert: HealthAlert) -> None:
+            raise RuntimeError("redis is down")
+
+        adapter = ExchangeAdapter(
+            "binance", event_callback=events.append, health_callback=failing_health_callback
+        )
+        adapter._unhealthy_alerted = True
+        adapter._exchange = self._exchange_with_ticks(adapter, 2)
+        adapter._running = True
+
+        with patch("asyncio.sleep", new_callable=AsyncMock):
+            await adapter._watch_ticker("BTC/USDT")
+
+        assert adapter.status == AdapterStatus.CONNECTED
+        assert len(events) == 1  # the update after the failed alert is delivered
+
 
 class TestAdapterDownFloodGuard:
     @pytest.mark.asyncio
@@ -618,19 +876,15 @@ class TestConnect:
                 await adapter.connect()
 
     @pytest.mark.asyncio
-    async def test_connect_sets_status_to_connected(self) -> None:
-        import sys
+    async def test_connect_does_not_mark_connected(self) -> None:
+        """connect() only creates the ccxt object; nothing has proved the exchange reachable."""
+        alerts: list = []
+        adapter = ExchangeAdapter("binance", sandbox=True, health_callback=alerts.append)
 
-        from nexus_common.schemas.enums import AdapterStatus
+        await _connect(adapter)
 
-        adapter = ExchangeAdapter("binance", sandbox=True)
-        mock_ccxtpro = MagicMock()
-        mock_ccxtpro.binance = MagicMock(return_value=MagicMock())
-
-        with patch.dict(sys.modules, {"ccxt.pro": mock_ccxtpro}):
-            await adapter.connect()
-
-        assert adapter.status == AdapterStatus.CONNECTED
+        assert adapter.status == AdapterStatus.RECONNECTING
+        assert alerts == []
 
     @pytest.mark.asyncio
     async def test_connect_skips_sandbox_when_false(self) -> None:
@@ -810,6 +1064,7 @@ class TestRun:
         alerts: list = []
         adapter = ExchangeAdapter("binance", sandbox=True, health_callback=alerts.append)
         adapter._exchange = self._exchange_failing_on_close()
+        adapter.status = AdapterStatus.CONNECTED  # as after a first update
         runner = asyncio.create_task(adapter.run())
         for _ in range(5):
             await asyncio.sleep(0)
