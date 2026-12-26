@@ -327,7 +327,7 @@ class TestSentimentServiceDeadLetterSweep:
         redis.xack = AsyncMock()
         redis.xautoclaim = AsyncMock(
             return_value=(
-                b"0-0",
+                "0-0",
                 [("stale-msg-1", {"data": "value"})],
                 [],
             )
@@ -495,7 +495,7 @@ class TestSentimentServiceStartStop:
         svc = _make_service()
         svc._mock_redis.xgroup_create = AsyncMock()
         svc._mock_redis.xreadgroup = AsyncMock(return_value=[])
-        svc._mock_redis.xautoclaim = AsyncMock(return_value=(b"0-0", [], []))
+        svc._mock_redis.xautoclaim = AsyncMock(return_value=("0-0", [], []))
 
         await svc.start()
         consumer_task = svc._consumer_task
@@ -804,11 +804,11 @@ class TestSentimentServiceTaskCallbacks:
 
 
 class TestSentimentServiceClaimSweep:
-    """The XAUTOCLAIM loop emits a health alert per claimed message and survives errors."""
+    """An empty pending list causes no alert, and a failing sweep does not end the loop."""
 
     async def test_no_claims_emits_no_alert(self):
         svc = _make_service(config_overrides={"claim_sweep_interval": 0.01})
-        svc._mock_redis.xautoclaim = AsyncMock(return_value=(b"0-0", [], []))
+        svc._mock_redis.xautoclaim = AsyncMock(return_value=("0-0", [], []))
 
         svc._running = True
         task = asyncio.create_task(svc._claim_sweep_loop())
@@ -829,7 +829,7 @@ class TestSentimentServiceClaimSweep:
             if attempts["n"] == 1:
                 raise RuntimeError("xautoclaim boom")
             svc._running = False
-            return (b"0-0", [], [])
+            return ("0-0", [], [])
 
         svc._mock_redis.xautoclaim = AsyncMock(side_effect=flaky)
 
@@ -913,8 +913,16 @@ class TestSentimentServiceTextLimit:
 
 
 def _claimable(svc, *entries, times_delivered=2, deleted=()):
-    """One XAUTOCLAIM page with the given entries, all pending with the same delivery counter."""
-    svc._mock_redis.xautoclaim = AsyncMock(return_value=["0-0", list(entries), list(deleted)])
+    """Pending entries, all with the same delivery counter, claimed one per XAUTOCLAIM call."""
+    ids = [entry[0] for entry in entries]
+
+    async def claim(*_a, start_id, **_kw):
+        if not entries:
+            return ["0-0", [], list(deleted)]
+        index = 0 if start_id == "0-0" else ids.index(start_id)
+        return [(*ids, "0-0")[index + 1], [entries[index]], []]
+
+    svc._mock_redis.xautoclaim = AsyncMock(side_effect=claim)
     svc._mock_redis.xpending_range = AsyncMock(
         return_value=[
             {
@@ -949,7 +957,7 @@ class TestSentimentServiceSweepRescoring:
         claim = svc._mock_redis.xautoclaim.await_args
         assert claim.args[:2] == ("nexus:news-events", "nexus-sentiment-group")
         assert claim.kwargs["min_idle_time"] == 300_000
-        assert claim.kwargs["count"] == 10
+        assert claim.kwargs["count"] == 1  # each claim raises the delivery counter
         pending = svc._mock_redis.xpending_range.await_args
         assert pending.args == ("nexus:news-events", "nexus-sentiment-group")
         assert pending.kwargs == {"min": "5-0", "max": "5-0", "count": 1}
@@ -1053,7 +1061,6 @@ class TestSentimentServiceSweepRescoring:
     async def test_sweep_stops_early_when_the_service_is_stopping(self):
         svc = _make_service()
         _claimable(svc, ("5-0", _make_news_event()), ("6-0", _make_news_event()))
-        svc._mock_redis.xautoclaim.return_value[0] = "7-0"
 
         async def publish(*_a, **_kw):
             svc._stopping = True
@@ -1067,7 +1074,7 @@ class TestSentimentServiceSweepRescoring:
         assert svc._mock_redis.xpending_range.await_count == 1
 
     async def test_sweep_continues_after_a_message_that_raises(self, logs):
-        """A message that always raises must not cost the others their deliveries."""
+        """A message that always raises must not delay the others."""
         svc = _make_service()
         _claimable(svc, ("5-0", _make_news_event()), ("6-0", _make_news_event()))
         svc._mock_pub.publish_and_ack = AsyncMock(side_effect=[RuntimeError("boom"), True])

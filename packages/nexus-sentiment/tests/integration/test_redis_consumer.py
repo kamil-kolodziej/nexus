@@ -15,6 +15,7 @@ try:
 except ImportError:
     pytest.skip("testcontainers not installed", allow_module_level=True)
 
+from nexus_common.redis_client import create_redis_client
 from nexus_common.schemas.enums import EventType
 from nexus_common.schemas.market_event import MarketEvent, NewsArticle, SentimentScore
 from nexus_sentiment.config import SentimentConfig
@@ -32,11 +33,14 @@ def redis_container():
 
 
 @pytest.fixture
-async def redis_client(redis_container):
-    from nexus_common.redis_client import create_redis_client
+def redis_url(redis_container) -> str:
+    return f"redis://localhost:{redis_container.get_exposed_port(6379)}"
 
-    url = f"redis://localhost:{redis_container.get_exposed_port(6379)}"
-    client = await create_redis_client(url, max_retries=0)
+
+@pytest.fixture
+async def redis_client(redis_url):
+    """A client with the options that main.py uses."""
+    client = await create_redis_client(redis_url, encoding_errors="replace", max_retries=0)
     yield client
     await client.aclose()
 
@@ -194,6 +198,19 @@ class TestDelivery:
     async def _scored_assets(redis, config) -> list[str]:
         return [fields["asset"] for _id, fields in await redis.xrange(config.output_stream)]
 
+    async def _run_until_nothing_is_pending(self, redis, config) -> None:
+        """Run a new service instance until every pending message is ACKed."""
+
+        async def nothing_pending() -> bool:
+            return await self._pending(redis, config) == 0
+
+        service = self._service(redis, config, _Processor())
+        await service.start()
+        try:
+            await _eventually(nothing_pending)
+        finally:
+            await service.stop()
+
     async def test_pending_message_of_dead_consumer_is_scored(self, redis_client, config):
         config.pending_claim_threshold = 1
         await self._add_article(redis_client, config)
@@ -202,14 +219,54 @@ class TestDelivery:
         )
         assert await self._pending(redis_client, config) == 1
 
-        service = self._service(redis_client, config, _Processor())
-        await service.start()
-        await asyncio.sleep(3)
-        await service.stop()
+        await self._run_until_nothing_is_pending(redis_client, config)
 
         assert await self._scored_assets(redis_client, config) == ["BTC/USDT", "ETH/USDT"]
-        assert await self._pending(redis_client, config) == 0
         assert await redis_client.xlen(config.health_stream) == 0
+
+    async def test_stop_during_sweep_costs_no_delivery_of_other_messages(
+        self, redis_client, config
+    ):
+        config.pending_claim_threshold = 0
+        config.shutdown_timeout = 0.2
+        for _ in range(3):
+            await self._add_article(redis_client, config)
+        await redis_client.xreadgroup(
+            config.consumer_group, "dead-consumer", {config.input_stream: ">"}
+        )
+        started, release = threading.Event(), threading.Event()
+
+        def hang() -> None:
+            started.set()
+            release.wait(timeout=30)
+
+        service = self._service(redis_client, config, _Processor(hang))
+        await service.start()
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            await service.stop()
+        finally:
+            release.set()
+
+        pending = await redis_client.xpending_range(
+            config.input_stream, config.consumer_group, min="-", max="+", count=10
+        )
+        assert [entry["times_delivered"] for entry in pending] == [2, 1, 1]
+
+    async def test_pending_entry_with_invalid_utf8_does_not_block_the_sweep(
+        self, redis_url, redis_client, config
+    ):
+        config.pending_claim_threshold = 0
+        await redis_client.xadd(config.input_stream, {"payload": b"\xff\xfe"})
+        await self._add_article(redis_client, config)
+        raw = await create_redis_client(redis_url, decode_responses=False)
+        await raw.xreadgroup(config.consumer_group, "dead-consumer", {config.input_stream: ">"})
+        await raw.aclose()
+        assert await self._pending(redis_client, config) == 2
+
+        await self._run_until_nothing_is_pending(redis_client, config)
+
+        assert await self._scored_assets(redis_client, config) == ["BTC/USDT", "ETH/USDT"]
 
     async def test_fan_out_and_ack_are_atomic(self, redis_client, config):
         started, release = threading.Event(), threading.Event()
@@ -240,16 +297,7 @@ class TestDelivery:
         assert await self._pending(redis_client, config) == 1
 
         config.pending_claim_threshold = 0
-        recovered = self._service(redis_client, config, _Processor())
-        await recovered.start()
-        try:
-
-            async def acked() -> bool:
-                return await self._pending(redis_client, config) == 0
-
-            await _eventually(acked)
-        finally:
-            await recovered.stop()
+        await self._run_until_nothing_is_pending(redis_client, config)
 
         assert await self._scored_assets(redis_client, config) == ["BTC/USDT", "ETH/USDT"]
 
@@ -298,13 +346,9 @@ class TestDelivery:
         release.set()  # the abandoned inference ends, its result must not be published
         assert await self._pending(redis_client, config) == 1
 
-        second = self._service(redis_client, config, _Processor())
-        await second.start()
-        await asyncio.sleep(3)
-        await second.stop()
+        await self._run_until_nothing_is_pending(redis_client, config)
 
         assert await self._scored_assets(redis_client, config) == ["BTC/USDT", "ETH/USDT"]
-        assert await self._pending(redis_client, config) == 0
 
     async def test_wrongtype_output_key_stops_start(self, redis_client, config):
         await redis_client.set(config.output_stream, "not a stream")

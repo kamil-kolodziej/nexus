@@ -369,31 +369,31 @@ class SentimentService:
 
     async def _sweep_once(self) -> None:
         """Claim every stale pending message via XAUTOCLAIM and score it again."""
-        cursor: Any = "0-0"
-        while True:
-            # XAUTOCLAIM returns (next_cursor, [(id, fields), ...], [deleted_ids])
+        cursor = "0-0"
+        while not self._stopping:
+            # One entry per call: each claim counts as a delivery, so a larger page would use up
+            # deliveries of messages that a stop or a crash leaves unscored.
+            # XAUTOCLAIM returns (next_cursor, [(id, fields), ...], [deleted_ids]).
             cursor, claimed, *rest = await self._redis.xautoclaim(
                 self._config.input_stream,
                 self._config.consumer_group,
                 self._consumer_name,
                 min_idle_time=self._config.pending_claim_threshold * 1000,  # ms
                 start_id=cursor,
-                count=10,
+                count=1,
             )
             if rest and rest[0]:
                 # Redis 7 has already removed these from the pending list
                 logger.warning("pending_entries_trimmed", message_ids=rest[0])
 
             for message_id, fields in claimed:
-                if self._stopping:
-                    return
                 try:
                     await self._handle_claimed(message_id, fields)
                 except Exception:
-                    # The whole page was claimed: give the other messages their attempt too
+                    # One bad message must not end the pass
                     logger.error("claimed_message_failed", message_id=message_id, exc_info=True)
 
-            if self._stopping or cursor in ("0-0", b"0-0"):
+            if cursor == "0-0":
                 return
 
     async def _handle_claimed(self, message_id: str, fields: dict[str, str] | None) -> None:
