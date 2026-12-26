@@ -17,7 +17,7 @@ from nexus_common.schemas.market_event import MarketEvent, NewsArticle, Sentimen
 from nexus_sentiment.config import SentimentConfig
 from nexus_sentiment.processors.vader_processor import VaderProcessor
 from nexus_sentiment.publishers.health_publisher import HealthPublisher
-from nexus_sentiment.publishers.redis_publisher import RedisPublisher
+from nexus_sentiment.publishers.score_publisher import ScorePublisher
 from nexus_sentiment.service import SentimentService
 
 
@@ -32,7 +32,7 @@ async def redis_client(redis_container):
     from nexus_common.redis_client import create_redis_client
 
     url = f"redis://localhost:{redis_container.get_exposed_port(6379)}"
-    client = await create_redis_client(url)
+    client = await create_redis_client(url, max_retries=0)
     yield client
     await client.aclose()
 
@@ -50,14 +50,14 @@ class TestRedisConsumerRoundTrip:
         processor = VaderProcessor()
         await processor.load()
 
-        redis_publisher = RedisPublisher(redis_client, config.output_stream, maxlen=1000)
+        score_publisher = ScorePublisher(redis_client, config.output_stream, maxlen=1000)
         health_publisher = HealthPublisher(redis_client, config.health_stream, maxlen=100)
 
         service = SentimentService(
             config=config,
             redis=redis_client,
             processor=processor,
-            redis_publisher=redis_publisher,
+            score_publisher=score_publisher,
             health_publisher=health_publisher,
         )
 

@@ -11,6 +11,8 @@ from nexus_common.schemas.enums import EventType, Severity
 from nexus_common.schemas.health_alert import HealthAlert
 from nexus_common.schemas.market_event import MarketEvent, NewsArticle, SentimentScore
 
+from nexus_sentiment.publishers.score_publisher import ScorePublishError
+
 if TYPE_CHECKING:
     from redis.asyncio import Redis
 
@@ -20,7 +22,7 @@ if TYPE_CHECKING:
     from nexus_sentiment.persistence.timescale_writer import TimescaleWriter
     from nexus_sentiment.processors.base import BaseSentimentProcessor
     from nexus_sentiment.publishers.health_publisher import HealthPublisher
-    from nexus_sentiment.publishers.redis_publisher import RedisPublisher
+    from nexus_sentiment.publishers.score_publisher import ScorePublisher
 
 logger = structlog.get_logger()
 
@@ -33,7 +35,7 @@ class SentimentService:
         config: SentimentConfig,
         redis: Redis[Any],
         processor: BaseSentimentProcessor,
-        redis_publisher: RedisPublisher,
+        score_publisher: ScorePublisher,
         health_publisher: HealthPublisher,
         timescale_writer: TimescaleWriter | None = None,
         health_endpoint: HealthEndpoint | None = None,
@@ -42,7 +44,7 @@ class SentimentService:
         self._config = config
         self._redis = redis
         self._processor = processor
-        self._redis_publisher = redis_publisher
+        self._score_publisher = score_publisher
         self._health_publisher = health_publisher
         self._timescale_writer = timescale_writer
         self._health_endpoint = health_endpoint
@@ -240,47 +242,54 @@ class SentimentService:
         if not effective_assets:
             effective_assets = [None]
 
-        all_published = True
-        for asset in effective_assets:
-            score_payload = SentimentScore(
-                article_url=article.url,
-                asset=asset,
-                score=result_score,
-                confidence=result_confidence,
-                sentiment_label=result_label,
-                model_id=self._processor.model_id,
-            )
-
-            sentiment_event = MarketEvent(
+        events = [
+            MarketEvent(
                 source=f"nexus-sentiment:{self._config.processor_type}",
                 asset=asset,
                 timestamp=datetime.now(UTC),
                 event_type=EventType.SENTIMENT_SCORE,
                 schema_version="1.0.0",
-                payload=score_payload.model_dump(),
+                payload=SentimentScore(
+                    article_url=article.url,
+                    asset=asset,
+                    score=result_score,
+                    confidence=result_confidence,
+                    sentiment_label=result_label,
+                    model_id=self._processor.model_id,
+                ).model_dump(),
             )
+            for asset in effective_assets
+        ]
 
-            entry_id = await self._redis_publisher.publish(sentiment_event.to_redis_fields())
-            if entry_id is None:
-                all_published = False
-                break
-
-            # Queue for TimescaleDB persistence
-            if self._timescale_writer:
-                self._timescale_writer.enqueue(sentiment_event)
-
-        # XACK only after all publishes succeed
-        if all_published:
-            await self._redis.xack(  # type: ignore[no-untyped-call]
-                self._config.input_stream, self._config.consumer_group, message_id
+        # All scores and the XACK are applied together or not at all
+        try:
+            acked = await self._score_publisher.publish_and_ack(
+                [event.to_redis_fields() for event in events],
+                ack_stream=self._config.input_stream,
+                group=self._config.consumer_group,
+                message_id=message_id,
             )
-            self._events_processed += 1
-        else:
+        except ScorePublishError as exc:
+            self._errors += 1
             logger.warning(
-                "partial_publish_failure",
+                "publish_failed",
                 message_id=message_id,
                 article_url=article.url,
+                assets=effective_assets,
+                acked=exc.acked,
+                error=str(exc),
             )
+            # message stays pending; the sweep scores it again
+            return
+
+        if not acked:
+            logger.warning("message_already_acked", message_id=message_id, article_url=article.url)
+
+        # Queue for TimescaleDB only what is in the output stream
+        if self._timescale_writer:
+            for event in events:
+                self._timescale_writer.enqueue(event)
+        self._events_processed += 1
 
     def _build_effective_assets(self, article: Any, combined_text: str) -> list[str]:
         """Build deduplicated, active-asset-filtered effective asset list."""
@@ -384,17 +393,12 @@ class SentimentService:
                 "observedValue": self._processor.model_id,
             }
 
-        # Redis publisher: degraded when disconnected (buffering).
-        redis_connected = getattr(self._redis_publisher, "_connected", True)
-        buffer_size = getattr(self._redis_publisher, "buffer_size", 0)
-        if not redis_connected:
-            checks["redis:publisher"] = {
-                "status": "degraded",
-                "output": f"disconnected, buffering {buffer_size} events",
-                "observedValue": buffer_size,
-            }
-        else:
-            checks["redis:publisher"] = {"status": "ok", "observedValue": buffer_size}
+        # Redis publisher: degraded until a publish succeeds again.
+        publish_failures = self._score_publisher.consecutive_failures
+        checks["redis:publisher"] = {"status": "ok", "observedValue": publish_failures}
+        if publish_failures:
+            checks["redis:publisher"]["status"] = "degraded"
+            checks["redis:publisher"]["output"] = f"{publish_failures} consecutive publish failures"
 
         # TimescaleDB writer (optional).
         if self._timescale_writer is not None:

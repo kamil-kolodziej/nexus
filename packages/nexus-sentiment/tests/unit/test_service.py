@@ -2,16 +2,27 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
+import nexus_sentiment.service as service_module
 import pytest
 import structlog
 from nexus_common.schemas.enums import EventType
 from nexus_common.schemas.market_event import MarketEvent, NewsArticle
+from nexus_sentiment.publishers.score_publisher import ScorePublishError
 from nexus_sentiment.service import SentimentService
 from structlog.testing import capture_logs
+
+
+@pytest.fixture
+def logs(monkeypatch):
+    """Log entries of the service; the logger is replaced because a used one may be cached."""
+    monkeypatch.setattr(service_module, "logger", structlog.get_logger())
+    with capture_logs() as entries:
+        yield entries
 
 
 def _make_config(**overrides):
@@ -28,6 +39,8 @@ def _make_config(**overrides):
     config.max_text_chars = overrides.get("max_text_chars", 4000)
     config.pending_claim_threshold = overrides.get("pending_claim_threshold", 300)
     config.claim_sweep_interval = overrides.get("claim_sweep_interval", 60)
+    config.max_deliveries = overrides.get("max_deliveries", 3)
+    config.shutdown_timeout = overrides.get("shutdown_timeout", 10.0)
     return config
 
 
@@ -58,6 +71,27 @@ def _make_news_event(
     return event.to_redis_fields()
 
 
+def _published_events(publisher) -> list[dict[str, str]]:
+    """The field dicts of the only publish_and_ack call."""
+    publisher.publish_and_ack.assert_awaited_once()
+    return publisher.publish_and_ack.await_args.args[0]
+
+
+def _published_payloads(publisher) -> list[dict]:
+    return [json.loads(fields["payload"]) for fields in _published_events(publisher)]
+
+
+def _assert_acked_with_scores(redis, publisher, message_id="msg-1") -> None:
+    """The input message was ACKed by the publish transaction and by nothing else."""
+    publisher.publish_and_ack.assert_awaited_once()
+    assert publisher.publish_and_ack.await_args.kwargs == {
+        "ack_stream": "nexus:news-events",
+        "group": "nexus-sentiment-group",
+        "message_id": message_id,
+    }
+    redis.xack.assert_not_awaited()
+
+
 class TestSentimentServiceSingleAsset:
     """US1: Single-asset article produces one SentimentScore."""
 
@@ -79,7 +113,7 @@ class TestSentimentServiceSingleAsset:
     @pytest.fixture
     def mock_publisher(self):
         pub = AsyncMock()
-        pub.publish = AsyncMock(return_value="1-0")
+        pub.publish_and_ack = AsyncMock(return_value=True)
         return pub
 
     @pytest.fixture
@@ -93,7 +127,7 @@ class TestSentimentServiceSingleAsset:
             config=config,
             redis=mock_redis,
             processor=mock_processor,
-            redis_publisher=mock_publisher,
+            score_publisher=mock_publisher,
             health_publisher=mock_health_publisher,
         )
 
@@ -103,8 +137,7 @@ class TestSentimentServiceSingleAsset:
         fields = _make_news_event(related_assets=["BTC/USDT"])
         await service._process_message("msg-1", fields)
 
-        assert mock_publisher.publish.call_count == 1
-        published_fields = mock_publisher.publish.call_args[0][0]
+        [published_fields] = _published_events(mock_publisher)
         assert published_fields["event_type"] == "SENTIMENT_SCORE"
         assert published_fields["source"] == "nexus-sentiment:vader"
         payload = json.loads(published_fields["payload"])
@@ -112,20 +145,18 @@ class TestSentimentServiceSingleAsset:
         assert payload["score"] == 0.75
         assert payload["sentiment_label"] == "positive"
         assert payload["model_id"] == "vader:3.3.2"
-        mock_redis.xack.assert_awaited_once()
+        _assert_acked_with_scores(mock_redis, mock_publisher)
 
-    async def test_xack_called_after_publish(self, service, mock_redis, mock_publisher):
+    async def test_message_is_acked_with_the_publish(self, service, mock_redis, mock_publisher):
         fields = _make_news_event()
         await service._process_message("msg-1", fields)
-        mock_redis.xack.assert_awaited_once_with(
-            "nexus:news-events", "nexus-sentiment-group", "msg-1"
-        )
+        _assert_acked_with_scores(mock_redis, mock_publisher)
 
     async def test_malformed_event_acked_and_dropped(self, service, mock_redis, mock_publisher):
         fields = {"bad": "data"}
         await service._process_message("msg-bad", fields)
         mock_redis.xack.assert_awaited_once()
-        mock_publisher.publish.assert_not_called()
+        mock_publisher.publish_and_ack.assert_not_called()
 
     async def test_events_processed_incremented(self, service, mock_redis, mock_publisher):
         fields = _make_news_event()
@@ -147,13 +178,13 @@ class TestSentimentServiceMultiAsset:
         proc.analyze.return_value = SentimentResult(label="positive", score=0.5, confidence=0.5)
         proc.model_id = "vader:3.3.2"
         pub = AsyncMock()
-        pub.publish = AsyncMock(return_value="1-0")
+        pub.publish_and_ack = AsyncMock(return_value=True)
         health_pub = AsyncMock()
         svc = SentimentService(
             config=config,
             redis=redis,
             processor=proc,
-            redis_publisher=pub,
+            score_publisher=pub,
             health_publisher=health_pub,
         )
         svc._mock_redis = redis
@@ -163,33 +194,29 @@ class TestSentimentServiceMultiAsset:
     async def test_multi_asset_produces_n_scores(self, service):
         fields = _make_news_event(related_assets=["BTC/USDT", "ETH/USDT"])
         await service._process_message("msg-1", fields)
-        assert service._mock_pub.publish.call_count == 2
-
-        payloads = []
-        for call in service._mock_pub.publish.call_args_list:
-            p = json.loads(call[0][0]["payload"])
-            payloads.append(p["asset"])
-        assert "BTC/USDT" in payloads
-        assert "ETH/USDT" in payloads
+        assets = [p["asset"] for p in _published_payloads(service._mock_pub)]
+        assert assets == ["BTC/USDT", "ETH/USDT"]
 
     async def test_duplicate_assets_deduplicated(self, service):
         fields = _make_news_event(related_assets=["BTC/USDT", "BTC/USDT"])
         await service._process_message("msg-1", fields)
-        assert service._mock_pub.publish.call_count == 1
+        assert len(_published_events(service._mock_pub)) == 1
 
     async def test_all_scores_share_same_result(self, service):
         fields = _make_news_event(related_assets=["BTC/USDT", "ETH/USDT"])
         await service._process_message("msg-1", fields)
-        scores = []
-        for call in service._mock_pub.publish.call_args_list:
-            p = json.loads(call[0][0]["payload"])
-            scores.append((p["score"], p["confidence"], p["sentiment_label"]))
+        scores = [
+            (p["score"], p["confidence"], p["sentiment_label"])
+            for p in _published_payloads(service._mock_pub)
+        ]
+        assert len(scores) == 2
         assert len(set(scores)) == 1  # all same
 
-    async def test_xack_only_after_all_publishes(self, service):
+    async def test_fan_out_and_ack_go_in_one_call(self, service):
         fields = _make_news_event(related_assets=["BTC/USDT", "ETH/USDT"])
         await service._process_message("msg-1", fields)
-        service._mock_redis.xack.assert_awaited_once()
+        assert len(_published_events(service._mock_pub)) == 2
+        _assert_acked_with_scores(service._mock_redis, service._mock_pub)
 
 
 class TestSentimentServiceGeneralMarket:
@@ -206,13 +233,13 @@ class TestSentimentServiceGeneralMarket:
         proc.analyze.return_value = SentimentResult(label="negative", score=-0.3, confidence=0.3)
         proc.model_id = "vader:3.3.2"
         pub = AsyncMock()
-        pub.publish = AsyncMock(return_value="1-0")
+        pub.publish_and_ack = AsyncMock(return_value=True)
         health_pub = AsyncMock()
         svc = SentimentService(
             config=config,
             redis=redis,
             processor=proc,
-            redis_publisher=pub,
+            score_publisher=pub,
             health_publisher=health_pub,
         )
         svc._mock_pub = pub
@@ -221,12 +248,11 @@ class TestSentimentServiceGeneralMarket:
     async def test_empty_assets_produces_none_asset(self, service):
         fields = _make_news_event(related_assets=[])
         await service._process_message("msg-1", fields)
-        assert service._mock_pub.publish.call_count == 1
-        payload = json.loads(service._mock_pub.publish.call_args[0][0]["payload"])
+        [published] = _published_events(service._mock_pub)
+        payload = json.loads(published["payload"])
         assert payload["asset"] is None
         # MarketEvent.asset should also be None
-        event_asset = service._mock_pub.publish.call_args[0][0]["asset"]
-        assert event_asset == ""  # None serializes to "" in to_redis_fields
+        assert published["asset"] == ""  # None serializes to "" in to_redis_fields
 
 
 class TestSentimentServiceErrorResilience:
@@ -241,14 +267,14 @@ class TestSentimentServiceErrorResilience:
         proc.analyze.side_effect = RuntimeError("inference boom")
         proc.model_id = "vader:3.3.2"
         pub = AsyncMock()
-        pub.publish = AsyncMock(return_value="1-0")
+        pub.publish_and_ack = AsyncMock(return_value=True)
         health_pub = AsyncMock()
         health_pub.publish = AsyncMock()
         svc = SentimentService(
             config=config,
             redis=redis,
             processor=proc,
-            redis_publisher=pub,
+            score_publisher=pub,
             health_publisher=health_pub,
         )
         svc._mock_redis = redis
@@ -260,6 +286,7 @@ class TestSentimentServiceErrorResilience:
         fields = _make_news_event()
         await service._process_message("msg-1", fields)
         service._mock_redis.xack.assert_not_awaited()
+        service._mock_pub.publish_and_ack.assert_not_awaited()
 
     async def test_inference_error_emits_health_alert(self, service):
         fields = _make_news_event()
@@ -313,14 +340,12 @@ class TestSentimentServiceDeadLetterSweep:
             config=config,
             redis=redis,
             processor=proc,
-            redis_publisher=pub,
+            score_publisher=pub,
             health_publisher=health_pub,
         )
         service._running = True
 
         # Run one iteration manually
-        import asyncio
-
         async def run_one():
             service._running = False  # stop after first iteration
             await service._claim_sweep_loop()
@@ -351,13 +376,14 @@ class TestSentimentServiceTaskIndependence:
         proc = MagicMock()
         proc.model_id = "vader:3.3.2"
         pub = AsyncMock()
+        pub.consecutive_failures = 0
         health_pub = AsyncMock()
 
         service = SentimentService(
             config=config,
             redis=redis,
             processor=proc,
-            redis_publisher=pub,
+            score_publisher=pub,
             health_publisher=health_pub,
         )
         health = service._get_health()
@@ -390,9 +416,8 @@ def _make_service(
     proc.model_id = "vader:3.3.2"
     proc.close = AsyncMock()
     pub = AsyncMock()
-    pub.publish = AsyncMock(return_value="1-0")
-    pub.buffer_size = 0
-    pub._connected = True
+    pub.publish_and_ack = AsyncMock(return_value=True)
+    pub.consecutive_failures = 0
     health_pub = AsyncMock()
     health_pub.publish = AsyncMock()
 
@@ -400,7 +425,7 @@ def _make_service(
         config=config,
         redis=redis,
         processor=proc,
-        redis_publisher=pub,
+        score_publisher=pub,
         health_publisher=health_pub,
         timescale_writer=timescale_writer,
         health_endpoint=health_endpoint,
@@ -486,8 +511,6 @@ class TestSentimentServiceConsumerLoop:
     """The XREADGROUP loop dispatches messages and survives transient errors."""
 
     async def test_empty_messages_loops_until_running_false(self):
-        import asyncio
-
         svc = _make_service()
 
         async def xreadgroup_yield(*_a, **_kw):
@@ -506,8 +529,6 @@ class TestSentimentServiceConsumerLoop:
         assert svc._mock_redis.xreadgroup.await_count >= 1
 
     async def test_dispatches_message_to_process_message(self, monkeypatch):
-        import asyncio
-
         svc = _make_service()
         fields = _make_news_event()
         called: list = []
@@ -531,8 +552,6 @@ class TestSentimentServiceConsumerLoop:
         assert called[0][0] == "msg-1"
 
     async def test_loop_recovers_from_unexpected_error(self):
-        import asyncio
-
         svc = _make_service()
         attempts = {"n": 0}
 
@@ -565,8 +584,6 @@ class TestSentimentServiceConsumerLoop:
         assert 1 in sleeps  # error-path sleep is 1s
 
     async def test_cancelled_exits_cleanly(self):
-        import asyncio
-
         svc = _make_service()
 
         async def slow_read(*_a, **_kw):
@@ -582,19 +599,55 @@ class TestSentimentServiceConsumerLoop:
         assert task.cancelled() or task.done()
 
 
-class TestSentimentServicePartialPublishFailure:
-    """all_published=False path: no XACK, warning logged, counter unchanged."""
+class TestSentimentServicePublishOutcome:
+    """Scores and ACK succeed or fail together; rows are queued only for delivered scores."""
 
-    async def test_partial_publish_does_not_xack(self):
-        svc = _make_service()
-        # First publish ok, second returns None (buffered/dropped).
-        svc._mock_pub.publish = AsyncMock(side_effect=["1-0", None])
+    async def test_publish_failure_leaves_message_pending_and_enqueues_nothing(self, logs):
+        writer = MagicMock()
+        svc = _make_service(timescale_writer=writer)
+        svc._mock_pub.publish_and_ack = AsyncMock(side_effect=ScorePublishError("OOM"))
 
         fields = _make_news_event(related_assets=["BTC/USDT", "ETH/USDT"])
         await svc._process_message("msg-1", fields)
 
         svc._mock_redis.xack.assert_not_awaited()
+        writer.enqueue.assert_not_called()
         assert svc._events_processed == 0
+        assert svc._errors == 1
+        [entry] = [e for e in logs if e["event"] == "publish_failed"]
+        assert entry["message_id"] == "msg-1"
+        assert entry["assets"] == ["BTC/USDT", "ETH/USDT"]
+        assert entry["acked"] is False
+
+    async def test_enqueue_only_after_publish_succeeded(self):
+        order: list[str] = []
+        writer = MagicMock()
+        writer.enqueue.side_effect = lambda _event: order.append("enqueue")
+        svc = _make_service(timescale_writer=writer)
+
+        async def publish(*_a, **_kw):
+            await asyncio.sleep(0)
+            order.append("published")
+            return True
+
+        svc._mock_pub.publish_and_ack = AsyncMock(side_effect=publish)
+        fields = _make_news_event(related_assets=["BTC/USDT", "ETH/USDT"])
+        await svc._process_message("msg-1", fields)
+
+        assert order == ["published", "enqueue", "enqueue"]
+
+    async def test_already_acked_message_is_enqueued_and_logged(self, logs):
+        writer = MagicMock()
+        svc = _make_service(timescale_writer=writer)
+        svc._mock_pub.publish_and_ack = AsyncMock(return_value=False)
+
+        await svc._process_message("msg-1", _make_news_event())
+
+        assert writer.enqueue.call_count == 1
+        assert svc._events_processed == 1
+        [entry] = [e for e in logs if e["event"] == "message_already_acked"]
+        assert entry["log_level"] == "warning"
+        assert entry["message_id"] == "msg-1"
 
 
 class TestSentimentServiceEmptyText:
@@ -610,13 +663,11 @@ class TestSentimentServiceEmptyText:
         await svc._process_message("msg-1", fields)
 
         svc._mock_proc.analyze.assert_not_called()
-        svc._mock_pub.publish.assert_awaited_once()
-        published = svc._mock_pub.publish.await_args.args[0]
-        payload = json.loads(published["payload"])
+        [payload] = _published_payloads(svc._mock_pub)
         assert payload["sentiment_label"] == "neutral"
         assert payload["score"] == 0.0
         assert payload["confidence"] == 0.0
-        svc._mock_redis.xack.assert_awaited_once()
+        _assert_acked_with_scores(svc._mock_redis, svc._mock_pub)
 
 
 class TestSentimentServiceTimescaleEnqueue:
@@ -643,8 +694,7 @@ class TestSentimentServiceBuildEffectiveAssets:
 
         await svc._process_message("msg-1", fields)
 
-        assert svc._mock_pub.publish.await_count == 1
-        payload = json.loads(svc._mock_pub.publish.await_args.args[0]["payload"])
+        [payload] = _published_payloads(svc._mock_pub)
         assert payload["asset"] == "BTC/USDT"
 
     async def test_max_fan_out_caps_assets(self):
@@ -659,7 +709,7 @@ class TestSentimentServiceBuildEffectiveAssets:
 
         await svc._process_message("msg-1", fields)
 
-        assert svc._mock_pub.publish.await_count == 5
+        assert len(_published_events(svc._mock_pub)) == 5
 
     async def test_asset_extractor_results_merged(self):
         extractor = MagicMock()
@@ -673,10 +723,7 @@ class TestSentimentServiceBuildEffectiveAssets:
 
         await svc._process_message("msg-1", fields)
 
-        assert svc._mock_pub.publish.await_count == 2
-        published_assets = sorted(
-            json.loads(c.args[0]["payload"])["asset"] for c in svc._mock_pub.publish.await_args_list
-        )
+        published_assets = sorted(p["asset"] for p in _published_payloads(svc._mock_pub))
         assert published_assets == ["BTC/USDT", "ETH/USDT"]
 
 
@@ -692,10 +739,9 @@ class TestSentimentServiceGetHealth:
         assert body["checks"]["processor:inference"]["status"] == "error"
         assert body["checks"]["processor:inference"]["observedValue"] == 5
 
-    async def test_degraded_when_redis_publisher_disconnected(self):
+    async def test_degraded_when_publishes_fail(self):
         svc = _make_service()
-        svc._redis_publisher._connected = False
-        svc._redis_publisher.buffer_size = 7
+        svc._mock_pub.consecutive_failures = 7
 
         body = svc._get_health()
         assert body["status"] == "degraded"
@@ -759,8 +805,6 @@ class TestSentimentServiceClaimSweep:
     """The XAUTOCLAIM loop emits a health alert per claimed message and survives errors."""
 
     async def test_no_claims_emits_no_alert(self):
-        import asyncio
-
         svc = _make_service(config_overrides={"claim_sweep_interval": 0.01})
         svc._mock_redis.xautoclaim = AsyncMock(return_value=(b"0-0", [], []))
 
@@ -775,8 +819,6 @@ class TestSentimentServiceClaimSweep:
         svc._mock_redis.xack.assert_not_awaited()
 
     async def test_sweep_error_path_logged_and_sleeps(self):
-        import asyncio
-
         svc = _make_service(config_overrides={"claim_sweep_interval": 0.01})
         attempts = {"n": 0}
 
@@ -864,5 +906,5 @@ class TestSentimentServiceTextLimit:
 
         await svc._process_message("msg-1", fields)
 
-        payload = json.loads(svc._mock_pub.publish.await_args.args[0]["payload"])
+        [payload] = _published_payloads(svc._mock_pub)
         assert payload["asset"] is None

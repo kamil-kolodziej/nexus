@@ -15,7 +15,7 @@ from nexus_sentiment.monitoring.health_endpoint import HealthEndpoint
 from nexus_sentiment.persistence.timescale_writer import TimescaleWriter
 from nexus_sentiment.processors.base import BaseSentimentProcessor
 from nexus_sentiment.publishers.health_publisher import HealthPublisher
-from nexus_sentiment.publishers.redis_publisher import RedisPublisher
+from nexus_sentiment.publishers.score_publisher import ScorePublisher
 from nexus_sentiment.service import SentimentService
 
 logger = structlog.get_logger()
@@ -63,12 +63,15 @@ async def run() -> None:
         sys.exit(1)
 
     # Create Redis connection
+    # No retries: a repeated EXEC would publish the scores of an article twice
     redis = await create_redis_client(
-        config.redis_url.get_secret_value(), socket_timeout=config.redis_socket_timeout
+        config.redis_url.get_secret_value(),
+        max_retries=0,
+        socket_timeout=config.redis_socket_timeout,
     )
 
     # Create publishers
-    redis_publisher = RedisPublisher(
+    score_publisher = ScorePublisher(
         redis,
         config.output_stream,
         maxlen=config.output_maxlen,
@@ -118,7 +121,7 @@ async def run() -> None:
         config=config,
         redis=redis,
         processor=processor,
-        redis_publisher=redis_publisher,
+        score_publisher=score_publisher,
         health_publisher=health_publisher,
         timescale_writer=timescale_writer,
         health_endpoint=health_endpoint,
