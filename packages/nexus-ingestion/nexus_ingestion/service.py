@@ -14,14 +14,14 @@ from nexus_common.schemas.health_alert import AdapterHealth, HealthAlert
 from nexus_common.schemas.market_event import MarketEvent
 
 if TYPE_CHECKING:
+    from nexus_common.health_publisher import HealthPublisher
+    from nexus_common.monitoring.health_endpoint import HealthEndpoint
     from redis.asyncio import Redis
 
     from nexus_ingestion.adapters.base import BaseAdapter
     from nexus_ingestion.config import IngestionConfig
     from nexus_ingestion.monitoring.gap_detector import GapDetector
-    from nexus_ingestion.monitoring.health_endpoint import HealthEndpoint
     from nexus_ingestion.persistence.timescale_writer import TimescaleWriter
-    from nexus_ingestion.publishers.health_publisher import HealthPublisher
     from nexus_ingestion.publishers.redis_publisher import RedisPublisher
 
 logger = structlog.get_logger()

@@ -1,4 +1,4 @@
-"""Integration tests for the health endpoint.
+"""Tests for the health app.
 
 Verifies GET /health returns RFC draft-inadarei-api-health-check format
 with correct status and <200ms response.
@@ -10,7 +10,7 @@ import time
 
 import pytest
 from fastapi.testclient import TestClient
-from nexus_ingestion.monitoring.health_endpoint import HEALTH_MEDIA_TYPE, create_health_app
+from nexus_common.monitoring.health_endpoint import HEALTH_MEDIA_TYPE, create_health_app
 
 
 def _ok_body():
@@ -38,7 +38,7 @@ def _degraded_body():
 
 @pytest.fixture
 def app():
-    app = create_health_app()
+    app = create_health_app("nexus-ingestion")
     app.state.health_provider = _ok_body
     return app
 
@@ -74,7 +74,7 @@ class TestHealthEndpoint:
         assert elapsed_ms < 200
 
     def test_health_returns_degraded_when_adapter_down(self) -> None:
-        app = create_health_app()
+        app = create_health_app("nexus-ingestion")
         app.state.health_provider = _degraded_body
         client = TestClient(app)
         resp = client.get("/health")
@@ -83,7 +83,7 @@ class TestHealthEndpoint:
         assert data["status"] == "degraded"
 
     def test_health_returns_503_when_status_error(self) -> None:
-        app = create_health_app()
+        app = create_health_app("nexus-ingestion")
         app.state.health_provider = lambda: {
             "status": "error",
             "serviceId": "nexus-ingestion",
@@ -101,7 +101,7 @@ class TestHealthEndpoint:
         assert resp.status_code == 503
 
     def test_health_default_body_when_no_provider(self) -> None:
-        app = create_health_app()
+        app = create_health_app("nexus-ingestion")
         client = TestClient(app)
         resp = client.get("/health")
         data = resp.json()

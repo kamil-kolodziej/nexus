@@ -6,16 +6,16 @@ import asyncio
 import signal
 
 import structlog
+from nexus_common.health_publisher import HealthPublisher
 from nexus_common.logging import configure_logging
+from nexus_common.monitoring.health_endpoint import HealthEndpoint
 from nexus_common.redis_client import create_redis_client
 
 from nexus_ingestion.adapters.exchange_adapter import ExchangeAdapter
 from nexus_ingestion.adapters.news_adapter import NewsAdapter
 from nexus_ingestion.config import IngestionConfig
 from nexus_ingestion.monitoring.gap_detector import GapDetector
-from nexus_ingestion.monitoring.health_endpoint import HealthEndpoint
 from nexus_ingestion.persistence.timescale_writer import TimescaleWriter
-from nexus_ingestion.publishers.health_publisher import HealthPublisher
 from nexus_ingestion.publishers.redis_publisher import RedisPublisher
 from nexus_ingestion.service import IngestionService
 
@@ -78,7 +78,9 @@ async def run() -> None:
     service.set_gap_detector(gap_detector)
 
     # Create health endpoint
-    health_endpoint = HealthEndpoint(port=config.health_port, host=config.health_host)
+    health_endpoint = HealthEndpoint(
+        "nexus-ingestion", port=config.health_port, host=config.health_host
+    )
     service.set_health_endpoint(health_endpoint)
 
     # Create and register the exchange adapter. Without assets it has nothing to watch: run()

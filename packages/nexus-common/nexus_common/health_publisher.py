@@ -1,27 +1,31 @@
-"""Health alert publisher for the ingestion health events stream."""
+"""Health alert publisher for a Redis health events stream."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, cast
 
 import structlog
+
 from nexus_common.schemas.health_alert import HealthAlert
 
 if TYPE_CHECKING:
     from redis.asyncio import Redis
 
-HEALTH_STREAM = "nexus:ingestion-health-events"
-HEALTH_MAXLEN = 5000
+DEFAULT_MAXLEN = 5000
 
 
 class HealthPublisher:
-    """Publishes health alerts to the ingestion health events stream."""
+    """Publishes HealthAlert records to a Redis stream with XADD (approximate MAXLEN).
+
+    Never buffers: when Redis is unavailable the alert is dropped (publish returns None), because
+    alerts about Redis must not depend on Redis.
+    """
 
     def __init__(
         self,
         redis: Redis[Any],
-        stream: str = HEALTH_STREAM,
-        maxlen: int = HEALTH_MAXLEN,
+        stream: str,
+        maxlen: int = DEFAULT_MAXLEN,
     ) -> None:
         self._redis = redis
         self._stream = stream

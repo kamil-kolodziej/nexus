@@ -7,14 +7,14 @@ import signal
 import sys
 
 import structlog
+from nexus_common.health_publisher import HealthPublisher
 from nexus_common.logging import configure_logging
+from nexus_common.monitoring.health_endpoint import HealthEndpoint
 from nexus_common.redis_client import create_redis_client
 
 from nexus_sentiment.config import SentimentConfig
-from nexus_sentiment.monitoring.health_endpoint import HealthEndpoint
 from nexus_sentiment.persistence.timescale_writer import TimescaleWriter
 from nexus_sentiment.processors.base import BaseSentimentProcessor
-from nexus_sentiment.publishers.health_publisher import HealthPublisher
 from nexus_sentiment.publishers.score_publisher import ScorePublisher
 from nexus_sentiment.service import SentimentService
 
@@ -97,7 +97,9 @@ async def run() -> None:
         logger.warning("timescale_writer_init_failed", exc_info=True)
 
     # Create health endpoint
-    health_endpoint = HealthEndpoint(port=config.health_port, host=config.health_host)
+    health_endpoint = HealthEndpoint(
+        "nexus-sentiment", port=config.health_port, host=config.health_host
+    )
 
     # Create asset extractor if dictionary exists
     asset_extractor = None

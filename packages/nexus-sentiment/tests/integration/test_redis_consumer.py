@@ -15,13 +15,13 @@ try:
 except ImportError:
     pytest.skip("testcontainers not installed", allow_module_level=True)
 
+from nexus_common.health_publisher import HealthPublisher
 from nexus_common.redis_client import create_redis_client
 from nexus_common.schemas.enums import EventType
 from nexus_common.schemas.market_event import MarketEvent, NewsArticle, SentimentScore
 from nexus_sentiment.config import SentimentConfig
 from nexus_sentiment.processors.base import SentimentResult
 from nexus_sentiment.processors.vader_processor import VaderProcessor
-from nexus_sentiment.publishers.health_publisher import HealthPublisher
 from nexus_sentiment.publishers.score_publisher import ScorePublisher
 from nexus_sentiment.service import SentimentService
 

@@ -14,14 +14,14 @@ from nexus_common.schemas.market_event import MarketEvent, NewsArticle, Sentimen
 from nexus_sentiment.publishers.score_publisher import ScorePublishError
 
 if TYPE_CHECKING:
+    from nexus_common.health_publisher import HealthPublisher
+    from nexus_common.monitoring.health_endpoint import HealthEndpoint
     from redis.asyncio import Redis
 
     from nexus_sentiment.config import SentimentConfig
     from nexus_sentiment.extraction.asset_extractor import AssetExtractor
-    from nexus_sentiment.monitoring.health_endpoint import HealthEndpoint
     from nexus_sentiment.persistence.timescale_writer import TimescaleWriter
     from nexus_sentiment.processors.base import BaseSentimentProcessor
-    from nexus_sentiment.publishers.health_publisher import HealthPublisher
     from nexus_sentiment.publishers.score_publisher import ScorePublisher
 
 logger = structlog.get_logger()

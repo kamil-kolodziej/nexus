@@ -12,8 +12,6 @@ dependencies = [
     "ccxt>=4.0",
     "aiohttp>=3.9",
     "feedparser>=6.0",
-    "fastapi>=0.110",
-    "uvicorn>=0.27",
     "uvloop>=0.19; sys_platform != 'win32'",
 ]
 

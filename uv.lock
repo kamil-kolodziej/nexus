@@ -1811,6 +1811,7 @@ dependencies = [
 dev = [
     { name = "asyncpg" },
     { name = "fastapi" },
+    { name = "httpx" },
     { name = "hypothesis" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -1827,6 +1828,7 @@ service = [
 requires-dist = [
     { name = "asyncpg", marker = "extra == 'service'", specifier = ">=0.29" },
     { name = "fastapi", marker = "extra == 'service'", specifier = ">=0.110" },
+    { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.27" },
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.0" },
     { name = "nexus-common", extras = ["service"], marker = "extra == 'dev'", editable = "packages/nexus-common" },
     { name = "pydantic", specifier = ">=2.0" },
@@ -1847,10 +1849,8 @@ source = { editable = "packages/nexus-ingestion" }
 dependencies = [
     { name = "aiohttp" },
     { name = "ccxt" },
-    { name = "fastapi" },
     { name = "feedparser" },
     { name = "nexus-common", extra = ["service"] },
-    { name = "uvicorn" },
     { name = "uvloop", marker = "sys_platform != 'win32'" },
 ]
 
@@ -1869,7 +1869,6 @@ dev = [
 requires-dist = [
     { name = "aiohttp", specifier = ">=3.9" },
     { name = "ccxt", specifier = ">=4.0" },
-    { name = "fastapi", specifier = ">=0.110" },
     { name = "feedparser", specifier = ">=6.0" },
     { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.27" },
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.0" },
@@ -1879,7 +1878,6 @@ requires-dist = [
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
     { name = "syrupy", marker = "extra == 'dev'", specifier = ">=4.0" },
     { name = "testcontainers", marker = "extra == 'dev'", specifier = ">=3.7" },
-    { name = "uvicorn", specifier = ">=0.27" },
     { name = "uvloop", marker = "sys_platform != 'win32'", specifier = ">=0.19" },
 ]
 provides-extras = ["dev"]
@@ -1889,14 +1887,12 @@ name = "nexus-sentiment"
 version = "0.1.0"
 source = { editable = "packages/nexus-sentiment" }
 dependencies = [
-    { name = "fastapi" },
     { name = "nexus-common", extra = ["service"] },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "pyyaml" },
     { name = "redis", extra = ["hiredis"] },
     { name = "structlog" },
-    { name = "uvicorn" },
     { name = "uvloop", marker = "sys_platform != 'win32'" },
     { name = "vadersentiment" },
 ]
@@ -1918,7 +1914,6 @@ finbert = [
 
 [package.metadata]
 requires-dist = [
-    { name = "fastapi", specifier = ">=0.110" },
     { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.27" },
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.0" },
     { name = "nexus-common", extras = ["service"], editable = "packages/nexus-common" },
@@ -1934,7 +1929,6 @@ requires-dist = [
     { name = "testcontainers", marker = "extra == 'dev'", specifier = ">=3.7" },
     { name = "torch", marker = "extra == 'finbert'", specifier = ">=2.0" },
     { name = "transformers", marker = "extra == 'finbert'", specifier = ">=4.40" },
-    { name = "uvicorn", specifier = ">=0.27" },
     { name = "uvloop", marker = "sys_platform != 'win32'", specifier = ">=0.19" },
     { name = "vadersentiment", specifier = ">=3.3" },
 ]

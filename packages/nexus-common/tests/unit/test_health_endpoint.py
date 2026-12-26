@@ -1,13 +1,13 @@
-"""Unit tests for the sentiment health endpoint (RFC draft-inadarei format)."""
+"""Unit tests for HealthEndpoint (RFC draft-inadarei format)."""
 
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from nexus_sentiment.monitoring.health_endpoint import (
+from nexus_common.monitoring.health_endpoint import (
     HEALTH_MEDIA_TYPE,
     HealthEndpoint,
     create_health_app,
@@ -54,7 +54,7 @@ class TestHealthEndpoint:
         [(_ok_body, 200), (_degraded_body, 200), (_error_body, 503)],
     )
     async def test_status_code_matches_status(self, body_factory, expected_code):
-        app = create_health_app()
+        app = create_health_app("nexus-sentiment")
         app.state.health_provider = body_factory
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
@@ -63,7 +63,7 @@ class TestHealthEndpoint:
         assert resp.headers["content-type"].startswith(HEALTH_MEDIA_TYPE)
 
     async def test_rfc_shape(self):
-        app = create_health_app()
+        app = create_health_app("nexus-sentiment")
         app.state.health_provider = _ok_body
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
@@ -75,15 +75,16 @@ class TestHealthEndpoint:
         assert "processor:inference" in data["checks"]
         assert data["checks"]["processor:inference"]["status"] == "ok"
 
-    async def test_default_body_when_no_provider(self):
-        app = create_health_app()
+    @pytest.mark.parametrize("service_id", ["nexus-ingestion", "nexus-sentiment"])
+    async def test_default_body_when_no_provider(self, service_id):
+        app = create_health_app(service_id)
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             resp = await client.get("/health")
         assert resp.status_code == 200
         data = resp.json()
         assert data["status"] == "ok"
-        assert data["serviceId"] == "nexus-sentiment"
+        assert data["serviceId"] == service_id
         assert data["checks"] == {}
 
 
@@ -93,7 +94,7 @@ class TestHealthEndpointLifecycle:
     @pytest.fixture
     def patched_server_factory(self, monkeypatch):
         """Replace uvicorn.Server with a controllable async stub."""
-        from nexus_sentiment.monitoring import health_endpoint as he_module
+        from nexus_common.monitoring import health_endpoint as he_module
 
         servers: list = []
 
@@ -105,7 +106,7 @@ class TestHealthEndpointLifecycle:
                 self.serve_finished = asyncio.Event()
                 servers.append(self)
 
-            async def serve(self):
+            async def serve(self, sockets=None):
                 self.serve_started.set()
                 # Block until should_exit is flipped (mirrors real uvicorn loop).
                 while not self.should_exit:
@@ -116,7 +117,7 @@ class TestHealthEndpointLifecycle:
         return servers
 
     async def test_start_spawns_task_and_sets_provider(self, patched_server_factory):
-        ep = HealthEndpoint(port=0)
+        ep = HealthEndpoint("test-service", port=0)
         provider = lambda: {"status": "ok", "serviceId": "x", "checks": {}}  # noqa: E731
         ep.set_health_provider(provider)
         assert ep.app.state.health_provider is provider
@@ -131,7 +132,7 @@ class TestHealthEndpointLifecycle:
             await ep.stop()
 
     async def test_stop_signals_shutdown_and_awaits_task(self, patched_server_factory):
-        ep = HealthEndpoint(port=0)
+        ep = HealthEndpoint("test-service", port=0)
         await ep.start()
         await asyncio.wait_for(ep._server.serve_started.wait(), timeout=1)
 
@@ -143,19 +144,19 @@ class TestHealthEndpointLifecycle:
         assert ep._server.serve_finished.is_set()
 
     async def test_stop_when_task_hangs_cancels_after_timeout(self, monkeypatch):
-        from nexus_sentiment.monitoring import health_endpoint as he_module
+        from nexus_common.monitoring import health_endpoint as he_module
 
         class HangingServer:
             def __init__(self, _config):
                 self.should_exit = False
 
-            async def serve(self):
+            async def serve(self, sockets=None):
                 # Ignore should_exit so wait_for must time out and cancel.
                 await asyncio.sleep(60)
 
         monkeypatch.setattr(he_module.uvicorn, "Server", HangingServer)
 
-        ep = HealthEndpoint(port=0)
+        ep = HealthEndpoint("test-service", port=0)
         await ep.start()
         # Avoid waiting the real 5s timeout — patch wait_for to short-circuit.
         original_wait_for = asyncio.wait_for
@@ -171,14 +172,14 @@ class TestHealthEndpointLifecycle:
         assert ep._task.done()
 
     async def test_on_task_done_silent_on_cancel(self):
-        ep = HealthEndpoint(port=0)
+        ep = HealthEndpoint("test-service", port=0)
         task = MagicMock()
         task.cancelled.return_value = True
         # Should not raise.
         ep._on_task_done(task)
 
     async def test_on_task_done_logs_on_exception(self):
-        ep = HealthEndpoint(port=0)
+        ep = HealthEndpoint("test-service", port=0)
         task = MagicMock()
         task.cancelled.return_value = False
         task.exception.return_value = RuntimeError("boom")
@@ -186,11 +187,43 @@ class TestHealthEndpointLifecycle:
         ep._on_task_done(task)
 
     async def test_app_property_returns_fastapi(self):
-        ep = HealthEndpoint(port=0)
+        ep = HealthEndpoint("test-service", port=0)
         from fastapi import FastAPI
 
         assert isinstance(ep.app, FastAPI)
 
 
-# Silence unused-import warning when AsyncMock is not used elsewhere in this file.
-_ = AsyncMock
+class TestHealthEndpointStop:
+    async def test_stop_awaits_task_cancellation(self) -> None:
+        """stop() must await the cancelled task so uvicorn does not linger."""
+        endpoint = HealthEndpoint("test-service", port=0)
+
+        async def slow_serve(sockets=None) -> None:
+            await asyncio.sleep(9999)
+
+        with patch("uvicorn.Server") as mock_server_cls:
+            mock_server = MagicMock()
+            mock_server.serve = slow_serve
+            mock_server_cls.return_value = mock_server
+            await endpoint.start()
+
+        task = endpoint._task
+        assert task is not None
+
+        # Simulate timeout: wait_for raises, then cancel + gather must clean up
+        async def raising_wait_for(coro_or_task, timeout):  # type: ignore[no-untyped-def]
+            raise TimeoutError()
+
+        with patch(
+            "nexus_common.monitoring.health_endpoint.asyncio.wait_for",
+            side_effect=raising_wait_for,
+        ):
+            await endpoint.stop()
+
+        # The task must be done after stop() fully awaits the cancellation
+        assert task.done()
+
+    async def test_stop_is_idempotent_when_no_server(self) -> None:
+        """stop() must not raise if start() was never called."""
+        endpoint = HealthEndpoint("test-service", port=0)
+        await endpoint.stop()  # must not raise

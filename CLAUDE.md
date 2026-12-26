@@ -8,7 +8,7 @@ Python monorepo for an automated trading platform. Three packages exist:
 
 | Package | Contents |
 |---|---|
-| `packages/nexus-common` | Pydantic schemas (`MarketEvent` + payload models, `HealthAlert`, enums), config helpers, `configure_logging`, `create_redis_client`, `BatchWriter` (`nexus_common.persistence`, optional extra `service`) |
+| `packages/nexus-common` | Pydantic schemas (`MarketEvent` + payload models, `HealthAlert`, enums), config helpers, `configure_logging`, `create_redis_client`, `HealthPublisher`, `HealthEndpoint` (`nexus_common.monitoring`), `BatchWriter` (`nexus_common.persistence`); the last two need the optional extra `service` |
 | `packages/nexus-ingestion` | Service: ccxt.pro exchange adapter + RSS news adapter → Redis Streams and TimescaleDB; `/health` on :8080 |
 | `packages/nexus-sentiment` | Service: scores news from Redis with VADER or FinBERT, fans out one score per matched asset; `/health` on :8081 |
 
@@ -166,8 +166,8 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
 - Redis transactions do not roll back: if one command fails while `EXEC` runs, the others, including the `XACK`, are
   still applied. The sentiment service therefore refuses to start when the output key is not a stream. Its Redis client
   must keep `max_retries=0`: a retried `EXEC` would publish the scores twice.
-- `HealthPublisher` and `HealthEndpoint` are separate copies in each service package; fix both. `RedisPublisher` exists
-  only in ingestion. The TimescaleDB writer exists once, in `nexus-common`.
+- `HealthPublisher`, `HealthEndpoint` and the TimescaleDB writer exist once, in `nexus-common`. `RedisPublisher`
+  exists only in ingestion.
 - CI's ruff and mypy are the versions pinned in `.pre-commit-config.yaml`; newer local versions report extra
   findings. mypy (strict) checks `packages/*/nexus_*` only, not tests.
 

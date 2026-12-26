@@ -1,4 +1,4 @@
-"""FastAPI health endpoint for the sentiment service.
+"""FastAPI health endpoint shared by the services (needs the ``service`` extra).
 
 Implements the RFC draft-inadarei-api-health-check response format.
 """
@@ -6,6 +6,7 @@ Implements the RFC draft-inadarei-api-health-check response format.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from typing import Any
 
 import structlog
@@ -22,9 +23,13 @@ def _status_code(status: str) -> int:
     return 503 if status == "error" else 200
 
 
-def create_health_app() -> FastAPI:
-    """Create the FastAPI app with health endpoint."""
-    app = FastAPI(title="Nexus Sentiment Health", docs_url=None, redoc_url=None)
+def create_health_app(service_id: str) -> FastAPI:
+    """App with GET /health.
+
+    Default body when no provider is set:
+    ``{"status": "ok", "serviceId": service_id, "checks": {}}``.
+    """
+    app = FastAPI(title=f"{service_id} health", docs_url=None, redoc_url=None)
 
     @app.get("/health")
     async def health() -> JSONResponse:
@@ -33,7 +38,7 @@ def create_health_app() -> FastAPI:
         else:
             body = {
                 "status": "ok",
-                "serviceId": "nexus-sentiment",
+                "serviceId": service_id,
                 "checks": {},
             }
         return JSONResponse(
@@ -48,10 +53,10 @@ def create_health_app() -> FastAPI:
 class HealthEndpoint:
     """Runs the FastAPI health endpoint as an asyncio task."""
 
-    def __init__(self, port: int = 8081, host: str = "127.0.0.1") -> None:
+    def __init__(self, service_id: str, *, port: int, host: str = "127.0.0.1") -> None:
         self._port = port
         self._host = host
-        self._app = create_health_app()
+        self._app = create_health_app(service_id)
         self._server: uvicorn.Server | None = None
         self._task: asyncio.Task[None] | None = None
 
@@ -59,7 +64,7 @@ class HealthEndpoint:
     def app(self) -> FastAPI:
         return self._app
 
-    def set_health_provider(self, provider: Any) -> None:
+    def set_health_provider(self, provider: Callable[[], dict[str, Any]]) -> None:
         """Set the callable that returns the RFC-shaped health body as a dict."""
         self._app.state.health_provider = provider
 
