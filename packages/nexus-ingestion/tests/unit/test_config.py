@@ -350,6 +350,7 @@ def test_validation_error_does_not_show_input_values(
         IngestionConfig(**kwargs)
 
     assert "SECRET" not in str(excinfo.value)
+    assert "input_value" not in str(excinfo.value)
 
 
 def test_news_source_error_does_not_show_url() -> None:
@@ -357,3 +358,18 @@ def test_news_source_error_does_not_show_url() -> None:
         NewsSourceConfig(name="a", url="ftp://x.example/rss?token=SECRET")
 
     assert "SECRET" not in str(excinfo.value)
+    assert "input_value" not in str(excinfo.value)
+
+
+def test_duplicate_news_source_names_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_toml(
+        tmp_path,
+        monkeypatch,
+        '[[news.sources]]\nname = "coindesk"\nurl = "https://x.example/1"\n'
+        '[[news.sources]]\nname = "coindesk"\nurl = "https://x.example/2"\n',
+    )
+
+    with pytest.raises(pydantic.ValidationError, match="coindesk"):
+        IngestionConfig()

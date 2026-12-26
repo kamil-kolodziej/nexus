@@ -98,16 +98,15 @@ async def run() -> None:
 
     # Register news adapters
     for news_source in config.news_sources:
-        if news_source.name and news_source.url:
-            news_adapter = NewsAdapter(
-                source_name=news_source.name,
-                source_url=news_source.url,
-                source_type=news_source.type,
-                poll_interval=config.news_poll_interval,
-                event_callback=service.handle_event,
-                health_callback=service.handle_health_alert,
-            )
-            service.register_adapter(news_adapter)
+        news_adapter = NewsAdapter(
+            source_name=news_source.name,
+            source_url=news_source.url,
+            source_type=news_source.type,
+            poll_interval=config.news_poll_interval,
+            event_callback=service.handle_event,
+            health_callback=service.handle_health_alert,
+        )
+        service.register_adapter(news_adapter)
 
     loop = asyncio.get_running_loop()
     stop_event = asyncio.Event()

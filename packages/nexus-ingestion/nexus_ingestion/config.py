@@ -142,6 +142,17 @@ class IngestionConfig(BaseSettings):
     restart_backoff_base: float = Field(default=1.0, gt=0)
     restart_backoff_max: float = Field(default=60.0, gt=0)
 
+    @field_validator("news_sources")
+    @classmethod
+    def _check_unique_names(cls, sources: list[NewsSourceConfig]) -> list[NewsSourceConfig]:
+        # The name is the adapter id, so a second source would replace the first.
+        seen: set[str] = set()
+        for source in sources:
+            if source.name in seen:
+                raise ValueError(f"duplicate news source name: {source.name!r}")
+            seen.add(source.name)
+        return sources
+
     @model_validator(mode="after")
     def _check_backoff_order(self) -> Self:
         if self.restart_backoff_max < self.restart_backoff_base:
