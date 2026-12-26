@@ -21,7 +21,9 @@ def parse_str_list(value: Any) -> Any:
         text = value.strip()
         value = json.loads(text) if text.startswith("[") else text.split(",")
     if isinstance(value, list | tuple):
-        return [str(v).strip() for v in value if str(v).strip()]
+        # Only strings are cleaned; anything else is left for pydantic to reject.
+        items = [v.strip() if isinstance(v, str) else v for v in value]
+        return [v for v in items if v != ""]
     return value
 
 

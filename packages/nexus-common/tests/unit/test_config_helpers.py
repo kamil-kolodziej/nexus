@@ -6,7 +6,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from nexus_common.config import parse_str_list, resolve_config_path, warn_unknown_toml_keys
+from nexus_common.config import (
+    StrList,
+    parse_str_list,
+    resolve_config_path,
+    warn_unknown_toml_keys,
+)
+from pydantic import TypeAdapter
 from structlog.testing import capture_logs
 
 
@@ -89,3 +95,13 @@ def test_warn_unknown_toml_keys() -> None:
         },
         {"event": "toml_unknown_section", "section": "exchnge", "log_level": "warning"},
     ]
+
+
+def test_parse_str_list_keeps_non_strings() -> None:
+    assert parse_str_list([1, " a ", None, " "]) == [1, "a", None]
+
+
+@pytest.mark.parametrize("value", ["[1]", "[null]", [1], [True]])
+def test_str_list_rejects_non_strings(value: Any) -> None:
+    with pytest.raises(ValueError):
+        TypeAdapter(StrList).validate_python(value)
