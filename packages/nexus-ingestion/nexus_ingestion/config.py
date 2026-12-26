@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import os
 from enum import Enum
-from pathlib import Path
 from typing import Any
 
+from nexus_common.config import resolve_config_path
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -101,8 +100,8 @@ class IngestionConfig(BaseSettings):
     @classmethod
     def _toml_config_settings_source(cls, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
         """Load settings from config.toml-like file into flat IngestionConfig fields."""
-        config_path = Path(os.getenv("NEXUS_CONFIG_FILE", "config.toml"))
-        if not config_path.exists() or not config_path.is_file():
+        config_path = resolve_config_path()
+        if config_path is None:
             return {}
 
         with config_path.open("rb") as fh:

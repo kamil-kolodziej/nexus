@@ -11,8 +11,9 @@ class _StopAfterRedis(Exception):
     """Raised by the patched factory to end ``run()`` right after the Redis client is created."""
 
 
-async def test_run_uses_short_socket_timeout_and_single_retry(monkeypatch):
-    monkeypatch.setenv("NEXUS_CONFIG_FILE", "/nonexistent/config.toml")
+async def test_run_uses_short_socket_timeout_and_single_retry(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NEXUS_CONFIG_FILE", raising=False)
     from nexus_ingestion import main
 
     factory = AsyncMock(side_effect=_StopAfterRedis)

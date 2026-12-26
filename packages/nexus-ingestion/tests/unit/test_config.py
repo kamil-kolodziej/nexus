@@ -24,6 +24,10 @@ def clear_nexus_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "NEXUS_SUBSCRIBED_ASSETS",
         "NEXUS_EXCHANGE_API_KEY",
         "NEXUS_EXCHANGE_API_SECRET",
+        "NEXUS_NEWS_SOURCES",
+        "NAME",
+        "TYPE",
+        "URL",
     ]
     for key in keys:
         monkeypatch.delenv(key, raising=False)
@@ -154,9 +158,9 @@ def test_toml_all_sections_map_correctly(monkeypatch: pytest.MonkeyPatch) -> Non
     assert c.restart_backoff_max == 30.0
 
 
-def test_repr_hides_dsn_and_redis_url(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_repr_hides_dsn_and_redis_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """`repr` of the config shows neither the database password nor a Redis password."""
-    monkeypatch.setenv("NEXUS_CONFIG_FILE", "/nonexistent/config.toml")
+    monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("NEXUS_TIMESCALEDB_DSN", raising=False)
     monkeypatch.setenv(
         "NEXUS_REDIS_URL",
@@ -167,3 +171,30 @@ def test_repr_hides_dsn_and_redis_url(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert "nexus_dev" not in text
     assert "topsecret" not in text
+
+
+def test_explicit_missing_config_file_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NEXUS_CONFIG_FILE", str(tmp_path / "missing.toml"))
+
+    with pytest.raises(ValueError, match="not a file"):
+        IngestionConfig()
+
+
+def test_explicit_directory_as_config_file_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NEXUS_CONFIG_FILE", str(tmp_path))
+
+    with pytest.raises(ValueError, match="not a file"):
+        IngestionConfig()
+
+
+def test_empty_config_file_env_uses_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NEXUS_CONFIG_FILE", "")
+
+    assert IngestionConfig().exchange_id == "binance"
