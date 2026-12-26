@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+import time
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
@@ -908,3 +910,236 @@ class TestSentimentServiceTextLimit:
 
         [payload] = _published_payloads(svc._mock_pub)
         assert payload["asset"] is None
+
+
+def _claimable(svc, *entries, times_delivered=2, deleted=()):
+    """One XAUTOCLAIM page with the given entries, all pending with the same delivery counter."""
+    svc._mock_redis.xautoclaim = AsyncMock(return_value=["0-0", list(entries), list(deleted)])
+    svc._mock_redis.xpending_range = AsyncMock(
+        return_value=[
+            {
+                "message_id": "any",
+                "consumer": "c",
+                "time_since_delivered": 0,
+                "times_delivered": times_delivered,
+            }
+        ]
+    )
+
+
+def _events_named(logs, name):
+    return [entry for entry in logs if entry["event"] == name]
+
+
+class TestSentimentServiceSweepRescoring:
+    """The sweep scores claimed messages again; only the delivery limit makes a dead letter."""
+
+    async def test_sweep_rescores_claimed_message(self):
+        svc = _make_service()
+        _claimable(svc, ("5-0", _make_news_event()), times_delivered=2)
+
+        await svc._sweep_once()
+
+        svc._mock_redis.xautoclaim.assert_awaited_once()
+        claim = svc._mock_redis.xautoclaim.await_args
+        assert claim.args[:2] == ("nexus:news-events", "nexus-sentiment-group")
+        assert claim.kwargs["min_idle_time"] == 300_000
+        assert claim.kwargs["count"] == 10
+        pending = svc._mock_redis.xpending_range.await_args
+        assert pending.args == ("nexus:news-events", "nexus-sentiment-group")
+        assert pending.kwargs == {"min": "5-0", "max": "5-0", "count": 1}
+        assert svc._mock_proc.analyze.call_count == 1
+        _assert_acked_with_scores(svc._mock_redis, svc._mock_pub, message_id="5-0")
+        svc._mock_health_pub.publish.assert_not_awaited()
+
+    async def test_sweep_rescores_at_exactly_max_deliveries(self):
+        svc = _make_service(config_overrides={"max_deliveries": 3})
+        _claimable(svc, ("5-0", _make_news_event()), times_delivered=3)
+
+        await svc._sweep_once()
+
+        assert svc._mock_proc.analyze.call_count == 1
+        _assert_acked_with_scores(svc._mock_redis, svc._mock_pub, message_id="5-0")
+
+    async def test_sweep_dead_letters_after_max_deliveries(self, logs):
+        svc = _make_service(config_overrides={"max_deliveries": 3})
+        fields = _make_news_event(body_summary="x" * 500)
+        _claimable(svc, ("5-0", fields), times_delivered=4)
+
+        await svc._sweep_once()
+
+        svc._mock_proc.analyze.assert_not_called()
+        svc._mock_pub.publish_and_ack.assert_not_awaited()
+        svc._mock_health_pub.publish.assert_awaited_once()
+        alert = svc._mock_health_pub.publish.await_args.args[0]
+        assert alert.alert_type == "DEAD_LETTER_CLAIMED"
+        assert alert.severity == "MEDIUM"
+        svc._mock_redis.xack.assert_awaited_once_with(
+            "nexus:news-events", "nexus-sentiment-group", "5-0"
+        )
+        [entry] = _events_named(logs, "dead_letter_claimed")
+        assert entry["message_id"] == "5-0"
+        assert entry["deliveries"] == 4
+        assert entry["payload"] == fields["payload"][:200]
+
+    async def test_sweep_skips_entry_no_longer_pending(self):
+        svc = _make_service()
+        _claimable(svc, ("5-0", _make_news_event()))
+        svc._mock_redis.xpending_range = AsyncMock(return_value=[])
+
+        await svc._sweep_once()
+
+        svc._mock_proc.analyze.assert_not_called()
+        svc._mock_redis.xack.assert_not_awaited()
+
+    @pytest.mark.parametrize("times_delivered", [2, 4])
+    async def test_sweep_does_not_reprocess_inflight_message(self, times_delivered):
+        svc = _make_service()
+        _claimable(svc, ("5-0", _make_news_event()), times_delivered=times_delivered)
+        svc._inflight.add("5-0")
+
+        await svc._sweep_once()
+
+        svc._mock_proc.analyze.assert_not_called()
+        svc._mock_pub.publish_and_ack.assert_not_awaited()
+        svc._mock_redis.xack.assert_not_awaited()
+        assert svc._inflight == {"5-0"}
+
+    async def test_sweep_acks_trimmed_entry_with_no_fields(self, logs):
+        svc = _make_service()
+        _claimable(svc, ("5-0", None))
+
+        await svc._sweep_once()
+
+        svc._mock_redis.xack.assert_awaited_once_with(
+            "nexus:news-events", "nexus-sentiment-group", "5-0"
+        )
+        [entry] = _events_named(logs, "pending_entry_trimmed")
+        assert entry["message_id"] == "5-0"
+        svc._mock_health_pub.publish.assert_not_awaited()
+
+    async def test_sweep_logs_trimmed_entries_from_third_element(self, logs):
+        svc = _make_service()
+        _claimable(svc, deleted=["3-0", "4-0"])
+
+        await svc._sweep_once()
+
+        [entry] = _events_named(logs, "pending_entries_trimmed")
+        assert entry["message_ids"] == ["3-0", "4-0"]
+        svc._mock_redis.xack.assert_not_awaited()
+
+    async def test_sweep_follows_cursor_until_zero(self):
+        svc = _make_service()
+        _claimable(svc)
+        svc._mock_redis.xautoclaim = AsyncMock(
+            side_effect=[
+                ["9-0", [("5-0", _make_news_event())], []],
+                ["0-0", [("9-0", _make_news_event())], []],
+            ]
+        )
+
+        await svc._sweep_once()
+
+        starts = [c.kwargs["start_id"] for c in svc._mock_redis.xautoclaim.await_args_list]
+        assert starts == ["0-0", "9-0"]
+        scored = [c.kwargs["message_id"] for c in svc._mock_pub.publish_and_ack.await_args_list]
+        assert scored == ["5-0", "9-0"]
+
+    async def test_sweep_stops_early_when_the_service_is_stopping(self):
+        svc = _make_service()
+        _claimable(svc, ("5-0", _make_news_event()), ("6-0", _make_news_event()))
+        svc._mock_redis.xautoclaim.return_value[0] = "7-0"
+
+        async def publish(*_a, **_kw):
+            svc._stopping = True
+            return True
+
+        svc._mock_pub.publish_and_ack = AsyncMock(side_effect=publish)
+        await svc._sweep_once()
+
+        assert svc._mock_pub.publish_and_ack.await_count == 1
+        assert svc._mock_redis.xautoclaim.await_count == 1
+        assert svc._mock_redis.xpending_range.await_count == 1
+
+    async def test_sweep_continues_after_a_message_that_raises(self, logs):
+        """A message that always raises must not cost the others their deliveries."""
+        svc = _make_service()
+        _claimable(svc, ("5-0", _make_news_event()), ("6-0", _make_news_event()))
+        svc._mock_pub.publish_and_ack = AsyncMock(side_effect=[RuntimeError("boom"), True])
+
+        await svc._sweep_once()
+
+        assert svc._mock_pub.publish_and_ack.await_args.kwargs["message_id"] == "6-0"
+        assert svc._events_processed == 1
+        [entry] = _events_named(logs, "claimed_message_failed")
+        assert entry["message_id"] == "5-0"
+
+    async def test_sweep_runs_immediately_at_start(self):
+        svc = _make_service(config_overrides={"claim_sweep_interval": 3600})
+        svc._mock_redis.xreadgroup = AsyncMock(side_effect=lambda *_a, **_kw: asyncio.sleep(3600))
+        _claimable(svc)
+
+        await svc.start()
+        try:
+            await asyncio.sleep(0.05)
+            assert svc._mock_redis.xautoclaim.await_count == 1
+        finally:
+            await svc.stop()
+
+    async def test_sweep_error_does_not_stop_the_loop(self, monkeypatch):
+        svc = _make_service(config_overrides={"claim_sweep_interval": 0.01})
+        svc._mock_redis.xpending_range = AsyncMock(return_value=[{"times_delivered": 2}])
+        svc._mock_redis.xautoclaim = AsyncMock(
+            side_effect=[RuntimeError("boom"), ["0-0", [("5-0", _make_news_event())], []]]
+        )
+
+        async def publish(*_a, **_kw):
+            svc._running = False
+            return True
+
+        svc._mock_pub.publish_and_ack = AsyncMock(side_effect=publish)
+        original_sleep = asyncio.sleep
+        monkeypatch.setattr(service_module.asyncio, "sleep", lambda _s: original_sleep(0))
+        svc._running = True
+        await asyncio.wait_for(svc._claim_sweep_loop(), timeout=2)
+
+        _assert_acked_with_scores(svc._mock_redis, svc._mock_pub, message_id="5-0")
+
+    async def test_inference_error_message_is_not_acked_and_is_retried_by_sweep(self):
+        svc = _make_service()
+        result = svc._mock_proc.analyze.return_value
+        svc._mock_proc.analyze.side_effect = [RuntimeError("inference boom"), result]
+        fields = _make_news_event()
+
+        await svc._process_message("5-0", fields)
+        svc._mock_redis.xack.assert_not_awaited()
+        svc._mock_pub.publish_and_ack.assert_not_awaited()
+
+        _claimable(svc, ("5-0", fields))
+        await svc._sweep_once()
+        _assert_acked_with_scores(svc._mock_redis, svc._mock_pub, message_id="5-0")
+
+    async def test_consumer_and_sweep_never_score_concurrently(self):
+        svc = _make_service()
+        result = svc._mock_proc.analyze.return_value
+        guard = threading.Lock()
+        running = 0
+        peak = 0
+
+        def analyze(_text):
+            nonlocal running, peak
+            with guard:
+                running += 1
+                peak = max(peak, running)
+            time.sleep(0.05)
+            with guard:
+                running -= 1
+            return result
+
+        svc._mock_proc.analyze.side_effect = analyze
+        _claimable(svc, ("5-0", _make_news_event()))
+
+        await asyncio.gather(svc._process_message("8-0", _make_news_event()), svc._sweep_once())
+
+        assert svc._mock_proc.analyze.call_count == 2
+        assert peak == 1

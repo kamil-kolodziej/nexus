@@ -54,6 +54,9 @@ class SentimentService:
         self._errors = 0
         self._consecutive_inference_errors = 0
         self._running = False
+        self._stopping = False
+        self._inflight: set[str] = set()
+        self._process_lock = asyncio.Lock()
         self._consumer_task: asyncio.Task[None] | None = None
         self._health_task: asyncio.Task[None] | None = None
         self._sweep_task: asyncio.Task[None] | None = None
@@ -161,15 +164,30 @@ class SentimentService:
                 await asyncio.sleep(1)
 
     async def _process_message(self, message_id: str, fields: dict[str, str]) -> None:
-        """Process a single message from the input stream."""
+        """Score one message and ACK it; on failure it stays pending for the sweep.
+
+        The consumer loop and the sweep both call this. Messages are processed one at a time, and
+        the sweep recognises a message that is still being processed by its id in ``_inflight``.
+        """
+        if message_id in self._inflight:
+            return
+        self._inflight.add(message_id)
+        try:
+            async with self._process_lock:
+                if self._stopping:
+                    return  # stays pending
+                await self._process_locked(message_id, fields)
+        finally:
+            self._inflight.discard(message_id)
+
+    async def _process_locked(self, message_id: str, fields: dict[str, str]) -> None:
+        """Parse, score, fan out and ACK one message. The caller holds the process lock."""
         # Parse MarketEvent envelope
         try:
             event = MarketEvent.from_redis_fields(fields)
         except Exception:
             logger.warning("malformed_market_event", message_id=message_id, exc_info=True)
-            await self._redis.xack(  # type: ignore[no-untyped-call]
-                self._config.input_stream, self._config.consumer_group, message_id
-            )
+            await self._ack(message_id)
             return
 
         # Validate NewsArticle payload
@@ -181,9 +199,7 @@ class SentimentService:
                 message_id=message_id,
                 exc_info=True,
             )
-            await self._redis.xack(  # type: ignore[no-untyped-call]
-                self._config.input_stream, self._config.consumer_group, message_id
-            )
+            await self._ack(message_id)
             return
 
         # Combine headline + body_summary
@@ -324,44 +340,90 @@ class SentimentService:
         return unique
 
     async def _claim_sweep_loop(self) -> None:
-        """Periodically claim stale pending messages via XAUTOCLAIM."""
+        """Sweep the pending list at start and then every ``claim_sweep_interval`` seconds."""
         while self._running:
             try:
+                await self._sweep_once()
                 await asyncio.sleep(self._config.claim_sweep_interval)
-                if not self._running:
-                    break  # type: ignore[unreachable]
-
-                min_idle_time = self._config.pending_claim_threshold * 1000  # ms
-
-                result = await self._redis.xautoclaim(
-                    self._config.input_stream,
-                    self._config.consumer_group,
-                    self._consumer_name,
-                    min_idle_time=min_idle_time,
-                    count=10,
-                )
-
-                # xautoclaim returns (next_start_id, [(id, fields), ...], [deleted_ids])
-                if len(result) >= 2:
-                    claimed_messages = result[1]
-                    for msg_id, _fields in claimed_messages:
-                        logger.warning("dead_letter_claimed", message_id=msg_id)
-                        await self._emit_health_alert(
-                            "DEAD_LETTER_CLAIMED",
-                            Severity.MEDIUM,
-                            f"Claimed stale pending message: {msg_id}",
-                        )
-                        await self._redis.xack(  # type: ignore[no-untyped-call]
-                            self._config.input_stream,
-                            self._config.consumer_group,
-                            msg_id,
-                        )
-
             except asyncio.CancelledError:
                 break
             except Exception:
                 logger.error("claim_sweep_error", exc_info=True)
                 await asyncio.sleep(5)
+
+    async def _sweep_once(self) -> None:
+        """Claim every stale pending message via XAUTOCLAIM and score it again."""
+        cursor: Any = "0-0"
+        while True:
+            # XAUTOCLAIM returns (next_cursor, [(id, fields), ...], [deleted_ids])
+            cursor, claimed, *rest = await self._redis.xautoclaim(
+                self._config.input_stream,
+                self._config.consumer_group,
+                self._consumer_name,
+                min_idle_time=self._config.pending_claim_threshold * 1000,  # ms
+                start_id=cursor,
+                count=10,
+            )
+            if rest and rest[0]:
+                # Redis 7 has already removed these from the pending list
+                logger.warning("pending_entries_trimmed", message_ids=rest[0])
+
+            for message_id, fields in claimed:
+                if self._stopping:
+                    return
+                try:
+                    await self._handle_claimed(message_id, fields)
+                except Exception:
+                    # The whole page was claimed: give the other messages their attempt too
+                    logger.error("claimed_message_failed", message_id=message_id, exc_info=True)
+
+            if self._stopping or cursor in ("0-0", b"0-0"):
+                return
+
+    async def _handle_claimed(self, message_id: str, fields: dict[str, str] | None) -> None:
+        """Score a claimed message again, or ACK it when that is pointless."""
+        if message_id in self._inflight:
+            return
+
+        if fields is None:
+            # Redis 6.2 returns entries that were trimmed from the stream without fields
+            logger.warning("pending_entry_trimmed", message_id=message_id)
+            await self._ack(message_id)
+            return
+
+        pending = await self._redis.xpending_range(
+            self._config.input_stream,
+            self._config.consumer_group,
+            min=message_id,
+            max=message_id,
+            count=1,
+        )
+        if not pending:
+            return  # ACKed in the meantime
+
+        deliveries = pending[0]["times_delivered"]  # includes the claim that just happened
+        if deliveries > self._config.max_deliveries:
+            logger.warning(
+                "dead_letter_claimed",
+                message_id=message_id,
+                deliveries=deliveries,
+                payload=fields.get("payload", "")[:200],
+            )
+            await self._emit_health_alert(
+                "DEAD_LETTER_CLAIMED",
+                Severity.MEDIUM,
+                f"Gave up on pending message {message_id} after {deliveries - 1} deliveries",
+            )
+            await self._ack(message_id)
+            return
+
+        await self._process_message(message_id, fields)
+
+    async def _ack(self, message_id: str) -> None:
+        """ACK an input message that will not be scored."""
+        await self._redis.xack(  # type: ignore[no-untyped-call]
+            self._config.input_stream, self._config.consumer_group, message_id
+        )
 
     async def _emit_health_alert(self, alert_type: str, severity: Severity, message: str) -> None:
         """Emit a health alert via HealthPublisher."""
