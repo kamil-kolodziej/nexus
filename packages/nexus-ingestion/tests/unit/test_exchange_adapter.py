@@ -703,6 +703,36 @@ class TestRun:
         assert any("watch_ticker:BTC/USDT" in t for t in created_tasks)
         assert any("watch_ohlcv:ETH/USDT" in t for t in created_tasks)
 
+    @pytest.mark.asyncio
+    async def test_cancel_run_cancels_watch_tasks(self) -> None:
+        adapter = ExchangeAdapter("binance", sandbox=True, assets=["BTC/USDT", "ETH/USDT"])
+        never_set = asyncio.Event()
+        waiting: list[str] = []
+
+        async def block(asset: str, *args: object) -> None:
+            waiting.append(asset)
+            await never_set.wait()
+
+        adapter._exchange = MagicMock(
+            watch_ticker=block, watch_order_book=block, watch_trades=block, watch_ohlcv=block
+        )
+        before = asyncio.all_tasks()
+        runner = asyncio.create_task(adapter.run())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        watchers = asyncio.all_tasks() - before - {runner}
+        assert len(waiting) == len(watchers) == 8
+
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+        alive = [t for t in watchers if not t.done()]
+        for task in alive:  # do not leak them into other tests when the assertion fails
+            task.cancel()
+        await asyncio.gather(*alive, return_exceptions=True)
+
+        assert runner.cancelled()
+        assert alive == []
+
 
 class TestWatchLoops:
     """Test the _watch_* loops for event emission, CancelledError exit, and error handling."""

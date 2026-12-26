@@ -112,8 +112,21 @@ class ExchangeAdapter(BaseAdapter):
             )
             tasks.append(asyncio.create_task(self._watch_ohlcv(asset), name=f"watch_ohlcv:{asset}"))
 
+        try:
+            if tasks:
+                await asyncio.wait(tasks, return_when=asyncio.ALL_COMPLETED)
+        finally:
+            # Cancelling run() does not cancel the tasks it created.
+            await self._cancel_tasks(tasks)
+
+    @staticmethod
+    async def _cancel_tasks(tasks: list[asyncio.Task[None]]) -> None:
+        """Cancel the unfinished tasks and wait until all of them have ended."""
+        for task in tasks:
+            if not task.done():
+                task.cancel()
         if tasks:
-            await asyncio.wait(tasks, return_when=asyncio.ALL_COMPLETED)
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def stop(self) -> None:
         """Gracefully close the exchange connection."""
