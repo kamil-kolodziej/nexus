@@ -168,6 +168,7 @@ class NewsAdapter(BaseAdapter):
         self._seen_urls: OrderedDict[str, None] = OrderedDict()
         self._seen_urls_max = 10_000
         self._running = False
+        self._stopping = False  # set by stop(): errors after it are part of the shutdown
         self._source_was_up: bool = True
         self._logger = structlog.get_logger().bind(adapter_id=self.adapter_id)
 
@@ -182,12 +183,16 @@ class NewsAdapter(BaseAdapter):
     async def run(self) -> None:
         """Main polling loop."""
         self._running = True
+        self._stopping = False
         while self._running:
             try:
                 await self._poll()
             except asyncio.CancelledError:
                 break
             except Exception:
+                if self._stopping:
+                    self._log_aborted_by_stop()
+                    break
                 self._logger.error("news_poll_error", source_name=self._source_name, exc_info=True)
                 self.record_error()
                 await self._emit_source_down_alert()
@@ -197,6 +202,7 @@ class NewsAdapter(BaseAdapter):
     async def stop(self) -> None:
         """Close the HTTP session."""
         self._running = False
+        self._stopping = True
         if self._session:
             await self._session.close()
             self._session = None
@@ -208,6 +214,9 @@ class NewsAdapter(BaseAdapter):
 
         if self._source_type == NewsSourceType.RSS:
             await self._poll_rss()
+
+    def _log_aborted_by_stop(self) -> None:
+        self._logger.debug("news_poll_aborted_by_stop", source_name=self._source_name)
 
     async def _poll_rss(self) -> None:
         """Fetch and parse an RSS feed."""
@@ -231,6 +240,9 @@ class NewsAdapter(BaseAdapter):
         except Exception as e:
             failure = e
         if failure is not None:
+            if self._stopping:
+                self._log_aborted_by_stop()
+                return
             self._logger.warning(
                 "rss_fetch_error", source_name=self._source_name, **_error_fields(failure)
             )

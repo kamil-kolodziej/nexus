@@ -913,3 +913,80 @@ class TestNotAFeed:
 
         assert events == []
         assert _alert_types(alerts) == ["NEWS_SOURCE_DOWN"]
+
+
+async def test_no_down_alert_on_stop(feed_server: _FeedServer, events: list, alerts: list) -> None:
+    """stop() closes the session while a fetch is in flight; that is not a source failure."""
+    release = asyncio.Event()
+
+    async def never_answers(_request: web.Request) -> web.StreamResponse:
+        await release.wait()
+        return web.Response()
+
+    feed_server.routes["/slow"] = never_answers
+    adapter = NewsAdapter(
+        "srv",
+        f"{feed_server.base_url}/slow",
+        event_callback=events.append,
+        health_callback=alerts.append,
+    )
+    await adapter.connect()
+    runner = asyncio.create_task(adapter.run())
+    try:
+        async with asyncio.timeout(5):
+            while not feed_server.hits:
+                await asyncio.sleep(0.01)
+        await adapter.stop()
+        await asyncio.sleep(0.05)
+
+        assert alerts == []
+        assert adapter.health.error_count == 0
+    finally:
+        release.set()
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+
+
+async def test_poll_error_while_running_still_alerts(adapter: NewsAdapter, alerts: list) -> None:
+    await adapter.stop()  # the supervisor stops an adapter before it runs it again
+    session = MagicMock()
+    session.get.side_effect = aiohttp.ClientConnectionError("Connection refused")
+    adapter._session = session
+
+    runner = asyncio.create_task(adapter.run())
+    await asyncio.sleep(0.05)
+    runner.cancel()
+    await asyncio.gather(runner, return_exceptions=True)
+
+    assert _alert_types(alerts) == ["NEWS_SOURCE_DOWN"]
+    assert adapter.health.error_count == 1
+
+
+async def test_poll_error_after_stop_is_silent(alerts: list) -> None:
+    """An error that surfaces outside the fetch, after stop(), ends run() without an alert."""
+    in_callback = asyncio.Event()
+    release = asyncio.Event()
+
+    async def failing_callback(_event: MarketEvent) -> None:
+        in_callback.set()
+        await release.wait()
+        raise RuntimeError("consumer already closed")
+
+    adapter = NewsAdapter(
+        "srv",
+        "https://example.com/feed.xml",
+        event_callback=failing_callback,
+        health_callback=alerts.append,
+    )
+    adapter._session = _make_rss_session(body=_rss().encode())
+    adapter._session.close = AsyncMock()
+    runner = asyncio.create_task(adapter.run())
+    await asyncio.wait_for(in_callback.wait(), timeout=5)
+
+    await adapter.stop()
+    release.set()
+    # Shorter than the poll interval: run() must end without sleeping it out.
+    await asyncio.wait_for(runner, timeout=1)
+
+    assert alerts == []
+    assert adapter.health.error_count == 0
