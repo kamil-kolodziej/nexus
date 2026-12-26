@@ -102,15 +102,20 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   `create_redis_client` always sets explicit socket timeouts (the redis-py default differs between 7 and 8) and uses the
   asyncio `Retry` class, so a command may be retried after the server executed it: publishes are at-least-once and a
   timed-out or retried `XADD` may leave a duplicate entry. Ingestion uses a 5 s timeout and one retry. Sentiment uses no
-  retries and derives `socket_timeout` from `block_timeout` (`block_timeout / 1000 + 5` s; `block_timeout` must be > 0) so a blocking
+  retries, `encoding_errors="replace"` (an entry with invalid UTF-8 would otherwise block the sweep) and derives
+  `socket_timeout` from `block_timeout` (`block_timeout / 1000 + 5` s; `block_timeout` must be > 0) so a blocking
   `XREADGROUP` never outlasts the socket timeout.
 - **Sentiment delivery**: `nexus-sentiment` does not buffer. `ScorePublisher` writes all scores of one article and the
-  `XACK` of its input message in one `MULTI/EXEC`. After any failure the message stays pending and the `XAUTOCLAIM`
-  sweep (at start, then every `claim_sweep_interval` s; entries idle for `pending_claim_threshold` s) scores it again,
-  up to `max_deliveries` deliveries; then it is ACKed with a `DEAD_LETTER_CLAIMED` alert. Malformed messages are ACKed
-  at once. Messages are processed one at a time. `stop()` waits up to `shutdown_timeout` s for the message in progress;
-  one that does not finish stays pending. The TimescaleDB rows are queued after `EXEC` and are lost if the process dies
-  before the writer flushes them. One replica is the supported setup.
+  `XACK` of its input message in one `MULTI/EXEC`. If inference fails or Redis does not apply the transaction, the
+  message stays pending and the `XAUTOCLAIM` sweep (at start, then every `claim_sweep_interval` s; entries idle for
+  `pending_claim_threshold` s) scores it again, up to `max_deliveries` deliveries; then it is ACKed with a
+  `DEAD_LETTER_CLAIMED` alert. The sweep claims one entry per call, because every claim counts as a delivery. Two
+  failures are not retried, because the message is already ACKed: a command that fails while `EXEC` runs (see
+  Pitfalls), and a reply to `EXEC` that is lost after Redis applied it. In the second case the scores are in the
+  output stream, but their TimescaleDB rows are never queued. Malformed messages are ACKed at once. Messages are
+  processed one at a time. `stop()` waits up to `shutdown_timeout` s for the message in progress; one that does not
+  finish stays pending. The TimescaleDB rows are queued after `EXEC` and are lost if the process dies before the
+  writer flushes them. One replica is the supported setup.
 - **TimescaleDB**: the writer is `nexus_common.persistence.batch_writer.BatchWriter`; each service passes table,
   columns and a `to_record` function through its `TimescaleWriter` subclass. It batches through a bounded
   `asyncio.Queue` into `copy_records_to_table`; a batch is retried 3 times, then dropped with a `PERSISTENCE_ERROR` alert.
