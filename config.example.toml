@@ -66,3 +66,4 @@ max_text_chars = 4000                  # characters of headline + summary given 
 max_restart_attempts = 10
 restart_backoff_base = 1.0
 restart_backoff_max = 60.0
+restart_reset_after = 600.0            # seconds an adapter must run before a crash starts a new attempt count

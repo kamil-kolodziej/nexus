@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -38,6 +39,7 @@ class IngestionService:
         self._adapters: dict[str, BaseAdapter] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._restart_counts: dict[str, int] = {}
+        self._adapter_started_at: dict[str, float] = {}
         self._restart_handles: dict[str, asyncio.TimerHandle] = {}
         self._restart_tasks: dict[str, asyncio.Task[None]] = {}
         self._running = False
@@ -219,6 +221,7 @@ class IngestionService:
 
     def _start_adapter_task(self, adapter_id: str, adapter: BaseAdapter) -> None:
         """Create a task for an adapter and attach failure callback."""
+        self._adapter_started_at[adapter_id] = time.monotonic()
         task = asyncio.create_task(self._run_adapter(adapter), name=f"adapter:{adapter_id}")
         self._tasks[adapter_id] = task
         task.add_done_callback(lambda t: self._on_adapter_done(adapter_id, t))
@@ -238,13 +241,18 @@ class IngestionService:
             logger.info("adapter_cancelled", adapter_id=adapter_id)
             return
 
+        # The attempt budget is per incident: a stable run before this end starts a new one.
+        ran_for = time.monotonic() - self._adapter_started_at.get(adapter_id, 0.0)
+        if ran_for >= self._config.restart_reset_after:
+            self._restart_counts[adapter_id] = 0
+
         exc = task.exception()
         if exc is not None:
             logger.error("adapter_failed", adapter_id=adapter_id, error=str(exc), exc_info=exc)
-            self._schedule_restart(adapter_id)
         else:
-            logger.info("adapter_completed", adapter_id=adapter_id)
-            self._restart_counts[adapter_id] = 0
+            # Nobody asked the adapter to stop, so returning is a failure too.
+            logger.warning("adapter_completed_unexpectedly", adapter_id=adapter_id)
+        self._schedule_restart(adapter_id)
 
     def _schedule_restart(self, adapter_id: str) -> None:
         """Schedule adapter restart with exponential backoff."""

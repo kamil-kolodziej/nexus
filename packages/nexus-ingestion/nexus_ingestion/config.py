@@ -65,6 +65,7 @@ _TOML_FIELDS: dict[str, dict[str, str]] = {
         "max_restart_attempts": "max_restart_attempts",
         "restart_backoff_base": "restart_backoff_base",
         "restart_backoff_max": "restart_backoff_max",
+        "restart_reset_after": "restart_reset_after",
     },
 }
 # Recognised in [exchange] only to say that they are ignored.
@@ -159,6 +160,8 @@ class IngestionConfig(BaseSettings):
     max_restart_attempts: int = Field(default=10, ge=0)  # 0 = unlimited
     restart_backoff_base: float = Field(default=1.0, gt=0, allow_inf_nan=False)
     restart_backoff_max: float = Field(default=60.0, gt=0, allow_inf_nan=False)
+    # Seconds of running without a crash after which the next crash starts a new attempt count.
+    restart_reset_after: float = Field(default=600.0, gt=0, allow_inf_nan=False)
 
     @field_validator("news_sources")
     @classmethod

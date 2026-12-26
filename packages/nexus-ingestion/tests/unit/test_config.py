@@ -158,6 +158,7 @@ def test_toml_all_sections_map_correctly(monkeypatch: pytest.MonkeyPatch) -> Non
     assert c.max_restart_attempts == 5
     assert c.restart_backoff_base == 2.0
     assert c.restart_backoff_max == 30.0
+    assert c.restart_reset_after == 120.0
 
 
 def test_repr_hides_dsn_and_redis_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -449,7 +450,10 @@ def test_news_source_accepts_port() -> None:
     assert NewsSourceConfig(name="a", url=url).url == url
 
 
-@pytest.mark.parametrize("field", ["flush_interval", "restart_backoff_base", "restart_backoff_max"])
+@pytest.mark.parametrize(
+    "field",
+    ["flush_interval", "restart_backoff_base", "restart_backoff_max", "restart_reset_after"],
+)
 def test_infinite_values_rejected(field: str) -> None:
     with pytest.raises(pydantic.ValidationError) as excinfo:
         IngestionConfig(**{field: float("inf")})
@@ -476,3 +480,9 @@ def test_section_that_is_not_a_table_warns(
     assert [(log["event"], log["section"]) for log in logs] == [
         ("toml_section_not_a_table", section)
     ]
+
+
+@pytest.mark.parametrize("value", [0, -1.0])
+def test_restart_reset_after_must_be_positive(value: float) -> None:
+    with pytest.raises(pydantic.ValidationError, match="greater than 0"):
+        IngestionConfig(restart_reset_after=value)

@@ -30,6 +30,15 @@ def _make_adapter(adapter_id: str = "test:exchange") -> MagicMock:
     return adapter
 
 
+async def _wait_until_given_up(mock_logger: MagicMock) -> None:
+    """Wait until the service has used up the restart budget of an adapter."""
+    async with asyncio.timeout(5):
+        while not any(
+            c.args[0] == "adapter_max_restarts_exceeded" for c in mock_logger.error.call_args_list
+        ):
+            await asyncio.sleep(0.01)
+
+
 class TestRestartHandleStoredAndCancelled:
     async def test_pending_handle_cancelled_on_stop(self) -> None:
         """stop() must cancel a pending restart timer, not just rely on _running guard."""
@@ -97,33 +106,66 @@ class TestAdapterStoppedBeforeRestart:
 
 
 class TestRestartCountReset:
-    async def test_restart_count_resets_after_normal_completion(self) -> None:
-        """A normally-completing adapter resets its restart counter to 0."""
-        service = IngestionService(
-            _make_config(restart_backoff_base=0.001, restart_backoff_max=0.01)
-        )
+    async def test_restart_count_resets_after_stable_run(self) -> None:
+        """A crash after restart_reset_after seconds of running starts a new incident."""
+        service = IngestionService(_make_config(restart_reset_after=600.0))
         adapter = _make_adapter()
-        counts_at_run: list[int] = []
+        service.register_adapter(adapter)
+        service._restart_counts["test:exchange"] = 3  # budget used up by earlier crashes
 
-        async def run() -> None:
-            """Fail the first time, complete normally after the restart."""
-            counts_at_run.append(service._restart_counts["test:exchange"])
-            if len(counts_at_run) == 1:
+        with patch("nexus_ingestion.service.time") as clock:
+            clock.monotonic.return_value = 1000.0
+
+            async def crash_after_stable_run() -> None:
+                clock.monotonic.return_value = 1600.0
                 raise RuntimeError("boom")
 
-        adapter.run.side_effect = run
+            adapter.run.side_effect = crash_after_stable_run
+            await service.start()
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+
+        assert service._restart_counts["test:exchange"] == 1
+        handle = service._restart_handles["test:exchange"]
+        delay = handle.when() - asyncio.get_running_loop().time()
+        assert 0.5 < delay <= 1.0  # restart_backoff_base
+
+        await service.stop()
+
+    async def test_restart_count_not_reset_by_quick_crashes(self) -> None:
+        """Crashes closer together than restart_reset_after share one budget."""
+        service = IngestionService(
+            _make_config(restart_backoff_base=0.0, restart_reset_after=600.0)
+        )
+        adapter = _make_adapter()
+        adapter.run.side_effect = RuntimeError("boom")
         service.register_adapter(adapter)
-        service._restart_counts["test:exchange"] = 2  # simulate prior failures
 
-        await service.start()
-        async with asyncio.timeout(2):
-            while adapter.run.await_count < 2:
-                await asyncio.sleep(0.01)
-        await asyncio.sleep(0.05)  # let the done callback run
+        with patch("nexus_ingestion.service.logger") as mock_logger:
+            await service.start()
+            await _wait_until_given_up(mock_logger)
 
-        # The failure counted as the third attempt; the normal completion cleared it.
-        assert counts_at_run == [2, 3]
-        assert service._restart_counts["test:exchange"] == 0
+        assert adapter.run.await_count == 4  # the first run and max_restart_attempts restarts
+        assert service._restart_counts["test:exchange"] == 3
+        assert len(service._restart_handles) == 0
+
+        await service.stop()
+
+    async def test_unexpected_completion_is_restarted(self) -> None:
+        """run() returning while the service runs is a crash: nobody asked the adapter to stop."""
+        service = IngestionService(_make_config(restart_backoff_base=0.0))
+        adapter = _make_adapter()
+        adapter.run.return_value = None
+        service.register_adapter(adapter)
+
+        with patch("nexus_ingestion.service.logger") as mock_logger:
+            await service.start()
+            await _wait_until_given_up(mock_logger)
+
+        assert adapter.run.await_count == 4
+        mock_logger.warning.assert_any_call(
+            "adapter_completed_unexpectedly", adapter_id="test:exchange"
+        )
 
         await service.stop()
 

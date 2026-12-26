@@ -37,3 +37,4 @@ malformed_rate_threshold = 5
 max_restart_attempts = 5
 restart_backoff_base = 2.0
 restart_backoff_max = 30.0
+restart_reset_after = 120.0
