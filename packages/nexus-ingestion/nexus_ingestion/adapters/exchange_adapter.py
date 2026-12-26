@@ -50,6 +50,7 @@ class ExchangeAdapter(BaseAdapter):
         self._health_callback = health_callback
         self._exchange: Any = None
         self._running = False
+        self._stopping = False  # set by stop(): errors after it are part of the shutdown
         self._stream_reconnect_attempts: dict[str, int] = {}
         self._logger = structlog.get_logger().bind(adapter_id=self.adapter_id)
 
@@ -99,6 +100,7 @@ class ExchangeAdapter(BaseAdapter):
     async def run(self) -> None:
         """Main event loop — watch all configured streams concurrently."""
         self._running = True
+        self._stopping = False
         tasks = []
         for asset in self._assets:
             tasks.append(
@@ -131,6 +133,7 @@ class ExchangeAdapter(BaseAdapter):
     async def stop(self) -> None:
         """Gracefully close the exchange connection."""
         self._running = False
+        self._stopping = True
         if self._exchange:
             try:
                 await self._exchange.close()
@@ -368,6 +371,8 @@ class ExchangeAdapter(BaseAdapter):
 
     async def _handle_watch_error(self, method: str, asset: str, error: Exception) -> None:
         """Handle errors from watch methods with health alert emission."""
+        if self._stopping:
+            return
         self.record_error()
         self._logger.warning("watch_error", method=method, asset=asset, error=str(error))
 

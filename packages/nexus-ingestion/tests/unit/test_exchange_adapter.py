@@ -733,6 +733,64 @@ class TestRun:
         assert runner.cancelled()
         assert alive == []
 
+    @staticmethod
+    def _exchange_failing_on_close() -> MagicMock:
+        """Watch calls that stay in flight until close(), which makes them raise."""
+        from ccxt.base.errors import NetworkError
+
+        closed = asyncio.Event()
+
+        async def in_flight(*args: object) -> None:
+            await closed.wait()
+            raise NetworkError("connection closed")
+
+        async def close() -> None:
+            closed.set()
+
+        return MagicMock(
+            watch_ticker=in_flight,
+            watch_order_book=in_flight,
+            watch_trades=in_flight,
+            watch_ohlcv=in_flight,
+            close=close,
+        )
+
+    @pytest.mark.asyncio
+    async def test_watch_error_after_stop_is_silent(self) -> None:
+        alerts: list = []
+        adapter = ExchangeAdapter("binance", sandbox=True, health_callback=alerts.append)
+        adapter._exchange = self._exchange_failing_on_close()
+        runner = asyncio.create_task(adapter.run())
+        for _ in range(5):
+            await asyncio.sleep(0)
+
+        await adapter.stop()
+        # Shorter than the first reconnect delay: run() must end without a backoff sleep.
+        await asyncio.wait_for(runner, timeout=0.5)
+
+        assert alerts == []
+        assert adapter.health.error_count == 0
+        assert adapter.status == AdapterStatus.CONNECTED
+
+    @pytest.mark.asyncio
+    async def test_watch_errors_reported_again_after_restart(self) -> None:
+        alerts: list = []
+        adapter = ExchangeAdapter("binance", sandbox=True, health_callback=alerts.append)
+        await adapter.stop()  # the supervisor stops an adapter before it runs it again
+        adapter._exchange = self._exchange_failing_on_close()
+        runner = asyncio.create_task(adapter.run())
+        for _ in range(5):
+            await asyncio.sleep(0)
+
+        await adapter._exchange.close()  # the connection drops while the adapter runs
+        for _ in range(5):
+            await asyncio.sleep(0)
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+
+        assert [a.alert_type for a in alerts] == ["ADAPTER_RECONNECTING"]
+        assert adapter.health.error_count == 4
+
 
 class TestWatchLoops:
     """Test the _watch_* loops for event emission, CancelledError exit, and error handling."""
