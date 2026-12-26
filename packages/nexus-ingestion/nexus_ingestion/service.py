@@ -163,7 +163,7 @@ class IngestionService:
         persisted = self._timescale_writer.enqueue(event) if self._timescale_writer else True
 
         if self._gap_detector and event.asset:
-            self._gap_detector.record_event(event.source, event.asset)
+            self._gap_detector.record_event(event.source, event.asset, event.event_type)
 
         # Publish to appropriate Redis stream
         if event.event_type == EventType.NEWS_ARTICLE:

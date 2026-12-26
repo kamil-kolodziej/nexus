@@ -265,10 +265,19 @@ class TestHandleEventRouting:
         for _ in range(5):
             await asyncio.sleep(0)
         try:
-            gap.record_event.assert_called_once_with(event.source, event.asset)
+            gap.record_event.assert_called_once_with(event.source, event.asset, event.event_type)
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+    async def test_handle_event_passes_event_type_to_gap_detector(self) -> None:
+        service = IngestionService(_make_config())
+        gap = MagicMock()
+        service._gap_detector = gap
+
+        await service.handle_event(self._make_event(EventType.TRADE))
+
+        gap.record_event.assert_called_once_with("binance:exchange", "BTC/USDT", EventType.TRADE)
 
     async def test_call_order_enqueue_before_publish(self) -> None:
         service = IngestionService(_make_config())

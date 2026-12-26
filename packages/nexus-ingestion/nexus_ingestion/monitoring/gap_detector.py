@@ -1,21 +1,38 @@
-"""Data gap detector with per-asset last-event timers."""
+"""Data gap detector with per-stream last-event timers."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, ClassVar, NamedTuple
 
 import structlog
-from nexus_common.schemas.enums import Severity
+from nexus_common.schemas.enums import EventType, Severity
 from nexus_common.schemas.health_alert import HealthAlert
 
 logger = structlog.get_logger()
 
 
+class GapKey(NamedTuple):
+    """One monitored stream."""
+
+    adapter_id: str
+    asset: str
+    event_type: EventType
+
+
 class GapDetector:
-    """Monitors data freshness per asset and emits health alerts on gaps."""
+    """Monitors data freshness per stream and emits health alerts on gaps."""
+
+    # Multipliers of gap_threshold. Only these event types are monitored: news and
+    # sentiment scores are legitimately quiet for hours.
+    _THRESHOLD_FACTORS: ClassVar[dict[EventType, float]] = {
+        EventType.TICK: 1.0,
+        EventType.ORDER_BOOK_UPDATE: 1.0,
+        EventType.CANDLE: 3.0,  # 1m candle updates can pause in quiet markets
+        EventType.TRADE: 5.0,  # illiquid pairs may have no trade for minutes
+    }
 
     def __init__(
         self,
@@ -29,7 +46,7 @@ class GapDetector:
         self._malformed_rate_threshold = malformed_rate_threshold
         self._check_interval = check_interval
         self._health_callback = health_callback
-        self._last_event_times: dict[str, datetime] = {}
+        self._last_event_times: dict[GapKey, datetime] = {}
         self._malformed_counts: dict[str, list[datetime]] = {}
         self._running = False
         self._task: asyncio.Task[None] | None = None
@@ -50,10 +67,11 @@ class GapDetector:
             except asyncio.CancelledError:
                 pass
 
-    def record_event(self, adapter_id: str, asset: str) -> None:
-        """Update the last-event timestamp for an adapter+asset pair."""
-        key = f"{adapter_id}:{asset}"
-        self._last_event_times[key] = datetime.now(UTC)
+    def record_event(self, adapter_id: str, asset: str, event_type: EventType) -> None:
+        """Update the last-event timestamp of a stream."""
+        if event_type not in self._THRESHOLD_FACTORS:
+            return
+        self._last_event_times[GapKey(adapter_id, asset, event_type)] = datetime.now(UTC)
 
     def record_malformed(self, adapter_id: str) -> None:
         """Track a malformed event for rate monitoring."""
@@ -75,24 +93,21 @@ class GapDetector:
                 logger.error("gap_detector_check_error", exc_info=True)
 
     async def _check_gaps(self) -> None:
-        """Check all tracked assets for data gaps."""
+        """Check all tracked streams for data gaps."""
         now = datetime.now(UTC)
         for key, last_time in list(self._last_event_times.items()):
             gap_seconds = (now - last_time).total_seconds()
-            if gap_seconds > self._gap_threshold:
-                parts = key.rsplit(":", 1)
-                adapter_id = parts[0] if len(parts) > 1 else key
-                asset = parts[1] if len(parts) > 1 else None
-
+            threshold = self._gap_threshold * self._THRESHOLD_FACTORS[key.event_type]
+            if gap_seconds > threshold:
                 alert = HealthAlert(
                     alert_type="DATA_GAP",
-                    adapter_id=adapter_id,
-                    asset=asset,
+                    adapter_id=key.adapter_id,
+                    asset=key.asset,
                     severity=Severity.HIGH,
                     timestamp=now,
                     message=(
-                        f"No {asset} events from {adapter_id} for {gap_seconds:.0f}s "
-                        f"(threshold: {self._gap_threshold}s)"
+                        f"No {key.event_type.value} events for {key.asset} from {key.adapter_id} "
+                        f"for {gap_seconds:.0f}s (threshold {threshold:.0f}s)"
                     ),
                 )
                 await self._emit_alert(alert)

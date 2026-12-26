@@ -8,8 +8,31 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from nexus_common.schemas.enums import EventType
 from nexus_common.schemas.health_alert import HealthAlert
-from nexus_ingestion.monitoring.gap_detector import GapDetector
+from nexus_ingestion.monitoring import gap_detector as gd_module
+from nexus_ingestion.monitoring.gap_detector import GapDetector, GapKey
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = datetime(2026, 4, 1, 12, 0, 0, tzinfo=UTC)
+
+    def advance(self, seconds: float) -> None:
+        self.now += timedelta(seconds=seconds)
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
+    fake = FakeClock()
+
+    class FakeDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fake.now
+
+    monkeypatch.setattr(gd_module, "datetime", FakeDatetime)
+    return fake
 
 
 @pytest.fixture
@@ -30,14 +53,14 @@ def detector(alerts: list[HealthAlert]) -> GapDetector:
 class TestGapDetection:
     @pytest.mark.asyncio
     async def test_no_alert_when_events_recent(self, detector: GapDetector, alerts: list) -> None:
-        detector.record_event("binance:exchange", "BTC/USDT")
+        detector.record_event("binance:exchange", "BTC/USDT", EventType.TICK)
         await detector._check_gaps()
         assert len(alerts) == 0
 
     @pytest.mark.asyncio
     async def test_alert_on_stale_event(self, detector: GapDetector, alerts: list) -> None:
         # Manually set old timestamp
-        key = "binance:exchange:BTC/USDT"
+        key = GapKey("binance:exchange", "BTC/USDT", EventType.TICK)
         detector._last_event_times[key] = datetime.now(UTC) - timedelta(seconds=10)
         await detector._check_gaps()
         assert len(alerts) == 1
@@ -46,23 +69,67 @@ class TestGapDetection:
 
     @pytest.mark.asyncio
     async def test_timer_reset_on_new_event(self, detector: GapDetector, alerts: list) -> None:
-        key = "binance:exchange:BTC/USDT"
+        key = GapKey("binance:exchange", "BTC/USDT", EventType.TICK)
         detector._last_event_times[key] = datetime.now(UTC) - timedelta(seconds=10)
         # New event resets timer
-        detector.record_event("binance:exchange", "BTC/USDT")
+        detector.record_event("binance:exchange", "BTC/USDT", EventType.TICK)
         await detector._check_gaps()
         assert len(alerts) == 0
 
     @pytest.mark.asyncio
     async def test_multi_asset_independence(self, detector: GapDetector, alerts: list) -> None:
         # BTC is stale, ETH is fresh
-        detector._last_event_times["binance:exchange:BTC/USDT"] = datetime.now(UTC) - timedelta(
-            seconds=10
+        detector._last_event_times[GapKey("binance:exchange", "BTC/USDT", EventType.TICK)] = (
+            datetime.now(UTC) - timedelta(seconds=10)
         )
-        detector.record_event("binance:exchange", "ETH/USDT")
+        detector.record_event("binance:exchange", "ETH/USDT", EventType.TICK)
         await detector._check_gaps()
         assert len(alerts) == 1
         assert "BTC/USDT" in alerts[0].message
+
+    async def test_dead_trades_stream_alerts_while_ticks_flow(
+        self, detector: GapDetector, alerts: list, clock: FakeClock
+    ) -> None:
+        detector.record_event("binance:exchange", "BTC/USDT", EventType.TRADE)
+        for _ in range(30):
+            clock.advance(1)
+            detector.record_event("binance:exchange", "BTC/USDT", EventType.TICK)
+        await detector._check_gaps()
+
+        assert len(alerts) == 1
+        assert "No TRADE events" in alerts[0].message
+
+    async def test_colon_in_asset_is_preserved(
+        self, detector: GapDetector, alerts: list, clock: FakeClock
+    ) -> None:
+        detector.record_event("binance:exchange", "BTC/USDT:USDT", EventType.TICK)
+        clock.advance(10)
+        await detector._check_gaps()
+
+        assert [(a.adapter_id, a.asset) for a in alerts] == [("binance:exchange", "BTC/USDT:USDT")]
+
+    async def test_trade_threshold_is_five_times(
+        self, detector: GapDetector, alerts: list, clock: FakeClock
+    ) -> None:
+        detector.record_event("binance:exchange", "BTC/USDT", EventType.TRADE)
+        clock.advance(25)
+        await detector._check_gaps()
+        assert alerts == []
+
+        clock.advance(1)
+        await detector._check_gaps()
+        assert len(alerts) == 1
+        assert "threshold 25s" in alerts[0].message
+
+    async def test_news_events_ignored(
+        self, detector: GapDetector, alerts: list, clock: FakeClock
+    ) -> None:
+        detector.record_event("rss:news", "BTC/USDT", EventType.NEWS_ARTICLE)
+        detector.record_event("sentiment:vader", "BTC/USDT", EventType.SENTIMENT_SCORE)
+        clock.advance(3600)
+        await detector._check_gaps()
+
+        assert alerts == []
 
 
 class TestMalformedRateDetection:
