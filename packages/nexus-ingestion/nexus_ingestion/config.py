@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any
+from typing import Any, Literal, Self
 
 import structlog
 from nexus_common.config import resolve_config_path, warn_unknown_toml_keys
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 try:
@@ -85,7 +85,7 @@ class IngestionConfig(BaseSettings):
     )
 
     # Exchange
-    exchange_id: str = "binance"
+    exchange_id: str = Field(default="binance", min_length=1)
     exchange_sandbox: bool = True
     exchange_api_key: SecretStr = SecretStr("")
     exchange_api_secret: SecretStr = SecretStr("")
@@ -93,38 +93,46 @@ class IngestionConfig(BaseSettings):
 
     # Redis
     redis_url: SecretStr = SecretStr("redis://localhost:6379")
-    redis_buffer_max: int = 10000
+    redis_buffer_max: int = Field(default=10000, gt=0)
     market_events_stream: str = "nexus:market-events"
     news_events_stream: str = "nexus:news-events"
     health_events_stream: str = "nexus:ingestion-health-events"
-    market_events_maxlen: int = 100000
-    news_events_maxlen: int = 10000
-    health_events_maxlen: int = 5000
+    market_events_maxlen: int = Field(default=100000, gt=0)
+    news_events_maxlen: int = Field(default=10000, gt=0)
+    health_events_maxlen: int = Field(default=5000, gt=0)
 
     # TimescaleDB
     timescaledb_dsn: SecretStr = SecretStr(
         "postgresql://nexus:nexus_dev@localhost:5432/nexus"  # pragma: allowlist secret
     )
-    batch_size: int = 500
-    flush_interval: float = 5.0
-    queue_maxsize: int = 50000
+    batch_size: int = Field(default=500, gt=0)
+    flush_interval: float = Field(default=5.0, gt=0)
+    queue_maxsize: int = Field(default=50000, gt=0)
 
     # News
-    news_poll_interval: int = 300
+    news_poll_interval: int = Field(default=300, gt=0)
     news_sources: list[NewsSourceConfig] = Field(default_factory=list)
 
     # Monitoring
     health_host: str = "127.0.0.1"
-    health_port: int = 8080
-    gap_threshold: int = 60
-    timestamp_tolerance: int = 60
-    malformed_rate_threshold: int = 2
-    log_env: str = "production"  # "development" → human-readable console; default → JSON
+    health_port: int = Field(default=8080, ge=1, le=65535)
+    gap_threshold: int = Field(default=60, gt=0)
+    timestamp_tolerance: int = Field(default=60, gt=0)
+    malformed_rate_threshold: int = Field(default=2, gt=0)
+    log_env: Literal["production", "development"] = (
+        "production"  # "development" → human-readable console; default → JSON
+    )
 
     # Supervisor
-    max_restart_attempts: int = 10
-    restart_backoff_base: float = 1.0
-    restart_backoff_max: float = 60.0
+    max_restart_attempts: int = Field(default=10, ge=0)  # 0 = unlimited
+    restart_backoff_base: float = Field(default=1.0, gt=0)
+    restart_backoff_max: float = Field(default=60.0, gt=0)
+
+    @model_validator(mode="after")
+    def _check_backoff_order(self) -> Self:
+        if self.restart_backoff_max < self.restart_backoff_base:
+            raise ValueError("restart_backoff_max must not be below restart_backoff_base")
+        return self
 
     @classmethod
     def settings_customise_sources(

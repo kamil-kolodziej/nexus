@@ -54,7 +54,7 @@ class TestRestartHandleStoredAndCancelled:
 
     async def test_handle_removed_when_restart_fires(self) -> None:
         """Once the timer fires, the handle is popped from _restart_handles."""
-        service = IngestionService(_make_config(restart_backoff_base=0.0))
+        service = IngestionService(_make_config(restart_backoff_base=0.001))
         adapter = _make_adapter()
         adapter.run.side_effect = RuntimeError("boom")
         service.register_adapter(adapter)
@@ -65,7 +65,7 @@ class TestRestartHandleStoredAndCancelled:
 
         assert len(service._restart_handles) == 1
 
-        # Let the timer fire (backoff=0)
+        # Let the timer fire (backoff=1 ms)
         await asyncio.sleep(0.05)
         await asyncio.sleep(0)
 
@@ -77,7 +77,7 @@ class TestRestartHandleStoredAndCancelled:
 class TestAdapterStoppedBeforeRestart:
     async def test_stop_called_on_failed_adapter_before_restart(self) -> None:
         """adapter.stop() must be awaited before the new task starts."""
-        service = IngestionService(_make_config(restart_backoff_base=0.0))
+        service = IngestionService(_make_config(restart_backoff_base=0.001))
         adapter = _make_adapter()
         adapter.run.side_effect = RuntimeError("boom")
         service.register_adapter(adapter)
@@ -86,7 +86,7 @@ class TestAdapterStoppedBeforeRestart:
         await asyncio.sleep(0)
         await asyncio.sleep(0)
 
-        # Timer fires immediately (backoff=0)
+        # Timer fires almost immediately (backoff=1 ms)
         await asyncio.sleep(0.05)
         await asyncio.sleep(0)
         await asyncio.sleep(0)

@@ -246,3 +246,46 @@ def test_toml_credentials_log_only_one_warning(
         IngestionConfig()
 
     assert [log["event"] for log in logs] == ["toml_credentials_ignored"]
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("redis_buffer_max", 0),
+        ("market_events_maxlen", 0),
+        ("news_events_maxlen", 0),
+        ("health_events_maxlen", 0),
+        ("batch_size", 0),
+        ("flush_interval", 0),
+        ("queue_maxsize", 0),
+        ("news_poll_interval", -1),
+        ("gap_threshold", 0),
+        ("timestamp_tolerance", 0),
+        ("malformed_rate_threshold", 0),
+        ("restart_backoff_base", 0),
+        ("restart_backoff_max", 0),
+        ("max_restart_attempts", -1),
+        ("exchange_id", ""),
+        ("log_env", "prod"),
+    ],
+)
+def test_non_positive_values_rejected(field: str, value: object) -> None:
+    with pytest.raises(pydantic.ValidationError) as excinfo:
+        IngestionConfig(**{field: value})
+
+    assert (field,) in [error["loc"] for error in excinfo.value.errors()]
+
+
+@pytest.mark.parametrize("port", [0, 65536])
+def test_health_port_range(port: int) -> None:
+    with pytest.raises(pydantic.ValidationError):
+        IngestionConfig(health_port=port)
+
+
+def test_backoff_max_below_base_rejected() -> None:
+    with pytest.raises(pydantic.ValidationError, match="restart_backoff_max"):
+        IngestionConfig(restart_backoff_base=5.0, restart_backoff_max=4.0)
+
+
+def test_max_restart_attempts_zero_allowed() -> None:
+    assert IngestionConfig(max_restart_attempts=0).max_restart_attempts == 0
