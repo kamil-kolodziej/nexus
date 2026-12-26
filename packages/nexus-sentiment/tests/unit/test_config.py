@@ -259,3 +259,50 @@ class TestSharedSections:
         monkeypatch.setenv("NEXUS_INPUT_STREAM", "env:news")
 
         assert SentimentConfig().input_stream == "env:news"
+
+
+class TestValidation:
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("processor_type", "finbret"),
+            ("input_stream", ""),
+            ("output_stream", ""),
+            ("health_stream", ""),
+            ("consumer_group", ""),
+            ("asset_dictionary_path", ""),
+            ("output_maxlen", 0),
+            ("health_maxlen", 0),
+            ("pending_claim_threshold", -1),
+            ("claim_sweep_interval", 0),
+            ("max_fan_out", 0),
+            ("batch_size", 0),
+            ("flush_interval", 0),
+            ("flush_interval", float("inf")),
+            ("shutdown_timeout", float("inf")),
+            ("health_port", 0),
+            ("health_port", 70000),
+            ("log_env", "prod"),
+            ("active_assets", []),
+            ("active_assets", ""),
+        ],
+    )
+    def test_invalid_values_rejected(self, monkeypatch, tmp_path, field, value):
+        monkeypatch.chdir(tmp_path)
+        from nexus_sentiment.config import SentimentConfig
+
+        with pytest.raises(ValidationError) as excinfo:
+            SentimentConfig(**{field: value})
+
+        assert (field,) in [error["loc"] for error in excinfo.value.errors()]
+
+    @pytest.mark.parametrize(
+        "value",
+        ["BTC/USDT,ETH/USDT", '["BTC/USDT","ETH/USDT"]', " BTC/USDT , ETH/USDT, "],
+    )
+    def test_active_assets_accepts_csv_and_json(self, monkeypatch, tmp_path, value):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("NEXUS_ACTIVE_ASSETS", value)
+        from nexus_sentiment.config import SentimentConfig
+
+        assert SentimentConfig().active_assets == ["BTC/USDT", "ETH/USDT"]

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
-from nexus_common.config import resolve_config_path
+from nexus_common.config import StrList, resolve_config_path
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -58,28 +58,28 @@ class SentimentConfig(BaseSettings):
     )
 
     # Processor
-    processor_type: str = "vader"
+    processor_type: Literal["vader", "finbert"] = "vader"
 
     # Redis
     redis_url: SecretStr = SecretStr("redis://localhost:6379")
-    input_stream: str = "nexus:news-events"
-    output_stream: str = "nexus:sentiment-events"
-    health_stream: str = "nexus:sentiment-health-events"
-    consumer_group: str = "nexus-sentiment-group"
+    input_stream: str = Field(default="nexus:news-events", min_length=1)
+    output_stream: str = Field(default="nexus:sentiment-events", min_length=1)
+    health_stream: str = Field(default="nexus:sentiment-health-events", min_length=1)
+    consumer_group: str = Field(default="nexus-sentiment-group", min_length=1)
     block_timeout: int = Field(default=5000, gt=0)
-    output_maxlen: int = 50000
-    health_maxlen: int = 5000
+    output_maxlen: int = Field(default=50000, gt=0)
+    health_maxlen: int = Field(default=5000, gt=0)
 
     # Consumer group
-    pending_claim_threshold: int = 300
-    claim_sweep_interval: int = 60
+    pending_claim_threshold: int = Field(default=300, gt=0)
+    claim_sweep_interval: int = Field(default=60, gt=0)
     max_deliveries: int = Field(default=3, ge=1)
-    shutdown_timeout: float = Field(default=10.0, gt=0)
+    shutdown_timeout: float = Field(default=10.0, gt=0, allow_inf_nan=False)
 
     # Asset extraction
-    active_assets: list[str] = Field(default=["BTC/USDT"])
-    asset_dictionary_path: str = "data/asset_dictionary.yaml"
-    max_fan_out: int = 50
+    active_assets: StrList = Field(default=["BTC/USDT"], min_length=1)
+    asset_dictionary_path: str = Field(default="data/asset_dictionary.yaml", min_length=1)
+    max_fan_out: int = Field(default=50, gt=0)
 
     # Inference
     max_text_chars: int = Field(default=4000, gt=0)
@@ -88,13 +88,13 @@ class SentimentConfig(BaseSettings):
     timescaledb_dsn: SecretStr = SecretStr(
         "postgresql://nexus:nexus_dev@localhost:5432/nexus"  # pragma: allowlist secret
     )
-    batch_size: int = 500
-    flush_interval: float = 5.0
+    batch_size: int = Field(default=500, gt=0)
+    flush_interval: float = Field(default=5.0, gt=0, allow_inf_nan=False)
 
     # Monitoring
     health_host: str = "127.0.0.1"
-    health_port: int = 8081
-    log_env: str = "production"
+    health_port: int = Field(default=8081, ge=1, le=65535)
+    log_env: Literal["production", "development"] = "production"
 
     @property
     def redis_socket_timeout(self) -> float:
