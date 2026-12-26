@@ -65,7 +65,16 @@ class TestRestartHandleStoredAndCancelled:
         """Once the timer fires, the handle is popped from _restart_handles."""
         service = IngestionService(_make_config(restart_backoff_base=0.001))
         adapter = _make_adapter()
-        adapter.run.side_effect = RuntimeError("boom")
+        runs = 0
+
+        async def fail_once_then_keep_running() -> None:
+            nonlocal runs
+            runs += 1
+            if runs == 1:
+                raise RuntimeError("boom")
+            await asyncio.Event().wait()
+
+        adapter.run.side_effect = fail_once_then_keep_running
         service.register_adapter(adapter)
 
         await service.start()
