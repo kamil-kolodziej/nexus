@@ -55,7 +55,7 @@ def warn_unknown_toml_keys(
     owned: Mapping[str, Collection[str]],
     foreign_sections: Collection[str],
 ) -> None:
-    """Warn about TOML names this service does not know.
+    """Warn about TOML names this service does not know and owned sections that are not tables.
 
     ``owned`` maps each section this service reads to its known keys. Sections in
     ``foreign_sections`` are read by another service and are skipped.
@@ -65,7 +65,10 @@ def warn_unknown_toml_keys(
             continue
         if section not in owned:
             logger.warning("toml_unknown_section", section=section)
-        elif isinstance(content, Mapping):
+        elif not isinstance(content, Mapping):
+            # The value is not logged: it can be a URL or a password.
+            logger.warning("toml_section_not_a_table", section=section)
+        else:
             for key in content:
                 if key not in owned[section]:
                     logger.warning("toml_unknown_key", section=section, key=key)

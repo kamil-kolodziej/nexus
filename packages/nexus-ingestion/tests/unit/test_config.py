@@ -455,3 +455,24 @@ def test_infinite_values_rejected(field: str) -> None:
         IngestionConfig(**{field: float("inf")})
 
     assert (field,) in [error["loc"] for error in excinfo.value.errors()]
+
+
+@pytest.mark.parametrize(
+    ("text", "section"),
+    [
+        ('[[exchange]]\nid = "kraken"\n', "exchange"),
+        ('exchange = "kraken"\n', "exchange"),
+        ("[[news]]\npoll_interval = 60\n", "news"),
+    ],
+)
+def test_section_that_is_not_a_table_warns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, section: str
+) -> None:
+    _use_toml(tmp_path, monkeypatch, text)
+
+    with capture_logs() as logs:
+        IngestionConfig()
+
+    assert [(log["event"], log["section"]) for log in logs] == [
+        ("toml_section_not_a_table", section)
+    ]

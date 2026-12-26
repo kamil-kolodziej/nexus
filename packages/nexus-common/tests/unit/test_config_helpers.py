@@ -105,3 +105,15 @@ def test_parse_str_list_keeps_non_strings() -> None:
 def test_str_list_rejects_non_strings(value: Any) -> None:
     with pytest.raises(ValueError):
         TypeAdapter(StrList).validate_python(value)
+
+
+@pytest.mark.parametrize("content", ["SECRET", [{"id": "SECRET"}], 5])
+def test_warn_owned_section_that_is_not_a_table(content: Any) -> None:
+    with capture_logs() as logs:
+        warn_unknown_toml_keys(
+            {"exchange": content}, owned={"exchange": {"id"}}, foreign_sections=set()
+        )
+
+    assert logs == [
+        {"event": "toml_section_not_a_table", "section": "exchange", "log_level": "warning"}
+    ]
