@@ -74,8 +74,12 @@ class HealthEndpoint:
         """Bind the listening socket here: uvicorn would call sys.exit() on a busy port."""
         sock = socket.socket(socket.AF_INET6 if ":" in self._host else socket.AF_INET)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if sock.family == socket.AF_INET6:
+            sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)  # "::" is IPv6 only
         try:
             sock.bind((self._host, self._port))
+            # Without listen() a second SO_REUSEADDR socket could still bind the port
+            sock.listen()
         except OSError as exc:
             sock.close()
             logger.error(

@@ -245,6 +245,32 @@ class TestHealthEndpointPort:
             finally:
                 await endpoint.stop()
 
+    async def test_second_endpoint_on_the_same_port_raises(self) -> None:
+        """Both started before either server task ran: the port must already be taken."""
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        first = HealthEndpoint("first", port=port)
+        second = HealthEndpoint("second", port=port)
+        try:
+            await first.start()
+            with pytest.raises(OSError):
+                await second.start()
+        finally:
+            await second.stop()
+            await first.stop()
+
+    async def test_ipv6_wildcard_does_not_take_the_ipv4_port(self) -> None:
+        """Host "::" listens on IPv6 only, so an IPv4 listener on the port does not clash."""
+        with socket.socket() as ipv4:
+            ipv4.bind(("0.0.0.0", 0))
+            ipv4.listen()
+            endpoint = HealthEndpoint("test-service", host="::", port=ipv4.getsockname()[1])
+            try:
+                await endpoint.start()
+            finally:
+                await endpoint.stop()
+
 
 class TestHealthEndpointLogging:
     async def test_uvicorn_logging_not_reconfigured(self) -> None:
