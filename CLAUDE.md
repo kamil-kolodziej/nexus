@@ -90,8 +90,11 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   `DATA_GAP_RESOLVED`.
 - **Task isolation**: long-running work is `asyncio.create_task` + `add_done_callback`, never `TaskGroup`, so one
   failure does not cancel siblings. `IngestionService` restarts a crashed adapter with exponential backoff
-  (`[supervisor]`). `ExchangeAdapter.run()` waits on its watch tasks with `asyncio.wait(..., ALL_COMPLETED)` and keeps
-  reconnect counters per stream. `asyncio.gather(..., return_exceptions=True)` is used only on shutdown.
+  (`[supervisor]`); the attempt counter resets after `restart_reset_after` seconds of stable running, and a `run()`
+  that returns while the service is running is treated as a crash. `ExchangeAdapter.run()` waits on its watch tasks
+  with `asyncio.wait(..., ALL_COMPLETED)`, cancels and awaits them in a `finally`, and keeps reconnect counters per
+  stream. Adapters handle no errors after `stop()`. `asyncio.gather(..., return_exceptions=True)` is used only on
+  shutdown.
 - **Redis**: Streams only (`XADD` with approximate `MAXLEN`); no Pub/Sub, no key/value state. `RedisPublisher`
   buffers in a bounded deque on failure (oldest dropped) and drains it in order via a pipeline on the next successful
   publish. `HealthPublisher` never buffers. `nexus-sentiment` XACKs only after every fan-out publish succeeds; a
