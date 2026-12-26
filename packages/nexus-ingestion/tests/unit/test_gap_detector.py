@@ -99,6 +99,18 @@ class TestGapDetection:
         assert len(alerts) == 1
         assert "No TRADE events" in alerts[0].message
 
+    async def test_never_seen_stream_alerts(
+        self, detector: GapDetector, alerts: list, clock: FakeClock
+    ) -> None:
+        detector.expect("binance:exchange", "ETH/USDT", EventType.TICK)
+        clock.advance(5)
+        await detector._check_gaps()
+        assert alerts == []
+
+        clock.advance(1)
+        await detector._check_gaps()
+        assert [(a.alert_type, a.asset) for a in alerts] == [("DATA_GAP", "ETH/USDT")]
+
     async def test_colon_in_asset_is_preserved(
         self, detector: GapDetector, alerts: list, clock: FakeClock
     ) -> None:

@@ -67,6 +67,13 @@ class GapDetector:
             except asyncio.CancelledError:
                 pass
 
+    def expect(self, adapter_id: str, asset: str, event_type: EventType) -> None:
+        """Start watching a stream.
+
+        Its clock starts now, so a stream that never delivers alerts after the threshold.
+        """
+        self._last_event_times.setdefault(GapKey(adapter_id, asset, event_type), datetime.now(UTC))
+
     def record_event(self, adapter_id: str, asset: str, event_type: EventType) -> None:
         """Update the last-event timestamp of a stream."""
         if event_type not in self._THRESHOLD_FACTORS:

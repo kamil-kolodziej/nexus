@@ -86,6 +86,16 @@ class ExchangeAdapter(BaseAdapter):
     async def subscribe(self) -> None:
         """No explicit subscription needed — ccxt.pro subscribes on first watch call."""
 
+    def expected_streams(self) -> list[tuple[str, EventType]]:
+        """(asset, event_type) pairs watched by run(): four streams per asset."""
+        event_types = (
+            EventType.TICK,
+            EventType.ORDER_BOOK_UPDATE,
+            EventType.TRADE,
+            EventType.CANDLE,
+        )
+        return [(asset, event_type) for asset in self._assets for event_type in event_types]
+
     async def run(self) -> None:
         """Main event loop — watch all configured streams concurrently."""
         self._running = True

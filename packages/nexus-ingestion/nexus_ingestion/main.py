@@ -93,6 +93,8 @@ async def run() -> None:
         health_callback=service.handle_health_alert,
     )
     service.register_adapter(exchange_adapter)
+    for asset, event_type in exchange_adapter.expected_streams():
+        gap_detector.expect(exchange_adapter.adapter_id, asset, event_type)
 
     # Register news adapters
     for news_source in config.news_sources:

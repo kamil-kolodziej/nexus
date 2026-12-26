@@ -33,6 +33,24 @@ def adapter() -> ExchangeAdapter:
     return a
 
 
+def test_expected_streams_lists_four_types_per_asset() -> None:
+    adapter = ExchangeAdapter("binance", assets=["BTC/USDT", "ETH/USDT"])
+
+    streams = adapter.expected_streams()
+
+    assert len(streams) == 8
+    assert set(streams) == {
+        (asset, event_type)
+        for asset in ("BTC/USDT", "ETH/USDT")
+        for event_type in (
+            EventType.TICK,
+            EventType.ORDER_BOOK_UPDATE,
+            EventType.TRADE,
+            EventType.CANDLE,
+        )
+    }
+
+
 class TestTickNormalization:
     def test_valid_ticker_produces_tick_event(self, adapter: ExchangeAdapter) -> None:
         ts_ms = int(time.time() * 1000)
