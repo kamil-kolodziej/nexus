@@ -3,12 +3,20 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 from urllib.parse import urlsplit
 
 import structlog
 from nexus_common.config import StrList, resolve_config_path, warn_unknown_toml_keys
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 try:
@@ -69,14 +77,18 @@ class NewsSourceType(str, Enum):
     RSS = "rss"
 
 
+# Surrounding whitespace is removed before the length check.
+_NonBlankStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
 class NewsSourceConfig(BaseModel):
     """Configuration for a single news source."""
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
-    name: str = Field(min_length=1)
+    name: _NonBlankStr
     type: NewsSourceType = NewsSourceType.RSS
-    url: str = Field(min_length=1)
+    url: _NonBlankStr
 
     @field_validator("url")
     @classmethod
@@ -85,10 +97,11 @@ class NewsSourceConfig(BaseModel):
         message = "url must be an http:// or https:// URL with a host"
         try:
             parts = urlsplit(value)
+            port = parts.port  # raises on a port that is not a number from 0 to 65535
         except ValueError:
-            # urlsplit puts the netloc, credentials included, in its own message.
+            # The message of urllib can contain the netloc, credentials included.
             raise ValueError(message) from None
-        if parts.scheme not in ("http", "https") or not parts.hostname:
+        if parts.scheme not in ("http", "https") or not parts.hostname or port == 0:
             raise ValueError(message)
         return value
 

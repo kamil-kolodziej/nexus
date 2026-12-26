@@ -408,3 +408,42 @@ def test_news_source_url_parse_error_does_not_show_url(url: str) -> None:
         NewsSourceConfig(name="a", url=url)
 
     assert "SECRET" not in "".join(traceback.format_exception(excinfo.value))
+
+
+def test_news_source_name_and_url_are_stripped() -> None:
+    source = NewsSourceConfig(name=" a ", url=" https://x.example/rss\n")
+
+    assert (source.name, source.url) == ("a", "https://x.example/rss")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        {"name": " ", "url": "https://x.example/rss"},
+        {"name": "a", "url": " "},
+    ],
+)
+def test_news_source_rejects_blank_name_and_url(source: dict[str, str]) -> None:
+    with pytest.raises(pydantic.ValidationError):
+        NewsSourceConfig(**source)
+
+
+def test_news_source_names_differing_in_whitespace_are_duplicates() -> None:
+    with pytest.raises(pydantic.ValidationError, match="duplicate"):
+        IngestionConfig(
+            news_sources=[
+                {"name": "a", "url": "https://x.example/1"},
+                {"name": "a ", "url": "https://x.example/2"},
+            ]
+        )
+
+
+@pytest.mark.parametrize("port", ["abc", "99999", "0", "-1"])
+def test_news_source_rejects_invalid_port(port: str) -> None:
+    with pytest.raises(pydantic.ValidationError, match="http"):
+        NewsSourceConfig(name="a", url=f"https://x.example:{port}/rss")
+
+
+def test_news_source_accepts_port() -> None:
+    url = "https://x.example:8443/rss"
+    assert NewsSourceConfig(name="a", url=url).url == url
