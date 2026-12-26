@@ -96,13 +96,15 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   with `asyncio.wait(..., ALL_COMPLETED)` and cancels and awaits them in a `finally`. A watch task that crashes is
   logged at once (`watch_task_failed`); `run()` raises its exception only after all the others have ended.
   Adapters ignore the fetch and watch errors caused by `stop()`.
+  `asyncio.gather(..., return_exceptions=True)` is used only on shutdown.
 - **Exchange adapter status**: `ExchangeAdapter` counts consecutive failures per stream (`<method>:<asset>`). Any
   exception from a `watch_*` call counts and sets that stream's backoff; a success clears the count; an error while
   processing an update does not count. The status is derived: `DOWN` when a stream reaches `max_reconnect_attempts`,
   `RECONNECTING` while any stream fails or nothing has been received yet, otherwise `CONNECTED`. A quiet stream is not
   a failure. Alerts are sent only when the status changes; the first `CONNECTED` after `connect()` is silent unless an
   earlier alert is still open.
-  `asyncio.gather(..., return_exceptions=True)` is used only on shutdown.
+  The count of a failed stream is cleared only by its next update, so a stream that failed on a rarely traded asset
+  keeps the adapter unhealthy until data arrives.
 - **Redis**: Streams only (`XADD` with approximate `MAXLEN`); no Pub/Sub, no key/value state. Ingestion's
   `RedisPublisher` buffers in a bounded deque on failure (oldest dropped) and drains it in order via a pipeline on the
   next successful publish. `HealthPublisher` never buffers.
