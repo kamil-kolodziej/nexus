@@ -8,6 +8,7 @@ import pydantic
 import pytest
 from nexus_ingestion.adapters.exchange_adapter import ExchangeAdapter
 from nexus_ingestion.config import IngestionConfig, NewsSourceConfig
+from structlog.testing import capture_logs
 
 # Fixture covering every TOML-mappable field with non-default values.
 _FIXTURES_DIR = Path(__file__).parent.parent / "fixtures"
@@ -198,3 +199,50 @@ def test_empty_config_file_env_uses_defaults(
     monkeypatch.setenv("NEXUS_CONFIG_FILE", "")
 
     assert IngestionConfig().exchange_id == "binance"
+
+
+def _use_toml(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str) -> None:
+    config_file = tmp_path / "config.toml"
+    config_file.write_text(text, encoding="utf-8")
+    monkeypatch.setenv("NEXUS_CONFIG_FILE", str(config_file))
+
+
+def test_unknown_toml_section_warns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _use_toml(tmp_path, monkeypatch, '[exchnge]\nid = "kraken"\n')
+
+    with capture_logs() as logs:
+        IngestionConfig()
+
+    assert [(log["event"], log["section"]) for log in logs] == [("toml_unknown_section", "exchnge")]
+
+
+def test_unknown_toml_key_warns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _use_toml(tmp_path, monkeypatch, "[exchange]\nsandbx = false\n")
+
+    with capture_logs() as logs:
+        config = IngestionConfig()
+
+    assert [(log["event"], log["section"], log["key"]) for log in logs] == [
+        ("toml_unknown_key", "exchange", "sandbx")
+    ]
+    assert config.exchange_sandbox is True
+
+
+def test_sentiment_section_not_warned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _use_toml(tmp_path, monkeypatch, '[sentiment]\nprocessor_type = "vader"\n')
+
+    with capture_logs() as logs:
+        IngestionConfig()
+
+    assert logs == []
+
+
+def test_toml_credentials_log_only_one_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_toml(tmp_path, monkeypatch, '[exchange]\napi_key = "k"\napi_secret = "s"\n')
+
+    with capture_logs() as logs:
+        IngestionConfig()
+
+    assert [log["event"] for log in logs] == ["toml_credentials_ignored"]

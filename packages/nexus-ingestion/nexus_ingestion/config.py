@@ -5,7 +5,8 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any
 
-from nexus_common.config import resolve_config_path
+import structlog
+from nexus_common.config import resolve_config_path, warn_unknown_toml_keys
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -13,6 +14,52 @@ try:
     import tomllib
 except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
     import tomli as tomllib  # type: ignore[no-redef]
+
+logger = structlog.get_logger()
+
+# TOML section -> key -> IngestionConfig field. Keys not listed here are reported as unknown.
+_TOML_FIELDS: dict[str, dict[str, str]] = {
+    "exchange": {
+        "id": "exchange_id",
+        "sandbox": "exchange_sandbox",
+        "subscribed_assets": "subscribed_assets",
+    },
+    "redis": {
+        "url": "redis_url",
+        "buffer_max": "redis_buffer_max",
+        "market_events_stream": "market_events_stream",
+        "news_events_stream": "news_events_stream",
+        "health_events_stream": "health_events_stream",
+        "market_events_maxlen": "market_events_maxlen",
+        "news_events_maxlen": "news_events_maxlen",
+        "health_events_maxlen": "health_events_maxlen",
+    },
+    "timescaledb": {
+        "dsn": "timescaledb_dsn",
+        "batch_size": "batch_size",
+        "flush_interval": "flush_interval",
+        "queue_maxsize": "queue_maxsize",
+    },
+    "news": {
+        "poll_interval": "news_poll_interval",
+        "sources": "news_sources",
+    },
+    "monitoring": {
+        "health_host": "health_host",
+        "health_port": "health_port",
+        "gap_threshold": "gap_threshold",
+        "timestamp_tolerance": "timestamp_tolerance",
+        "malformed_rate_threshold": "malformed_rate_threshold",
+        "log_env": "log_env",
+    },
+    "supervisor": {
+        "max_restart_attempts": "max_restart_attempts",
+        "restart_backoff_base": "restart_backoff_base",
+        "restart_backoff_max": "restart_backoff_max",
+    },
+}
+# Recognised in [exchange] only to say that they are ignored.
+_TOML_CREDENTIAL_KEYS = frozenset({"api_key", "api_secret"})
 
 
 class NewsSourceType(str, Enum):
@@ -107,83 +154,25 @@ class IngestionConfig(BaseSettings):
         with config_path.open("rb") as fh:
             raw = tomllib.load(fh)
 
-        settings: dict[str, Any] = {}
+        owned = {section: set(fields) for section, fields in _TOML_FIELDS.items()}
+        owned["exchange"] |= _TOML_CREDENTIAL_KEYS
+        warn_unknown_toml_keys(raw, owned=owned, foreign_sections={"sentiment"})
 
         exchange = raw.get("exchange")
-        if isinstance(exchange, dict):
-            if "api_key" in exchange or "api_secret" in exchange:
-                import structlog as _structlog
+        if isinstance(exchange, dict) and _TOML_CREDENTIAL_KEYS & exchange.keys():
+            logger.warning(
+                "toml_credentials_ignored",
+                reason="Set NEXUS_EXCHANGE_API_KEY and NEXUS_EXCHANGE_API_SECRET "
+                "via environment variables only.",
+            )
 
-                _structlog.get_logger().warning(
-                    "toml_credentials_ignored",
-                    reason="Set NEXUS_EXCHANGE_API_KEY and NEXUS_EXCHANGE_API_SECRET "
-                    "via environment variables only.",
-                )
-            if "id" in exchange:
-                settings["exchange_id"] = exchange["id"]
-            if "sandbox" in exchange:
-                settings["exchange_sandbox"] = exchange["sandbox"]
-            if "subscribed_assets" in exchange:
-                settings["subscribed_assets"] = exchange["subscribed_assets"]
-
-        redis = raw.get("redis")
-        if isinstance(redis, dict):
-            redis_fields = {
-                "url": "redis_url",
-                "buffer_max": "redis_buffer_max",
-                "market_events_stream": "market_events_stream",
-                "news_events_stream": "news_events_stream",
-                "health_events_stream": "health_events_stream",
-                "market_events_maxlen": "market_events_maxlen",
-                "news_events_maxlen": "news_events_maxlen",
-                "health_events_maxlen": "health_events_maxlen",
-            }
-            for key, target in redis_fields.items():
-                if key in redis:
-                    settings[target] = redis[key]
-
-        timescaledb = raw.get("timescaledb")
-        if isinstance(timescaledb, dict):
-            timescaledb_fields = {
-                "dsn": "timescaledb_dsn",
-                "batch_size": "batch_size",
-                "flush_interval": "flush_interval",
-                "queue_maxsize": "queue_maxsize",
-            }
-            for key, target in timescaledb_fields.items():
-                if key in timescaledb:
-                    settings[target] = timescaledb[key]
-
-        news = raw.get("news")
-        if isinstance(news, dict):
-            if "poll_interval" in news:
-                settings["news_poll_interval"] = news["poll_interval"]
-            if "sources" in news:
-                settings["news_sources"] = news["sources"]
-
-        monitoring = raw.get("monitoring")
-        if isinstance(monitoring, dict):
-            monitoring_fields = {
-                "health_host": "health_host",
-                "health_port": "health_port",
-                "gap_threshold": "gap_threshold",
-                "timestamp_tolerance": "timestamp_tolerance",
-                "malformed_rate_threshold": "malformed_rate_threshold",
-                "log_env": "log_env",
-            }
-            for key, target in monitoring_fields.items():
-                if key in monitoring:
-                    settings[target] = monitoring[key]
-
-        supervisor = raw.get("supervisor")
-        if isinstance(supervisor, dict):
-            supervisor_fields = {
-                "max_restart_attempts": "max_restart_attempts",
-                "restart_backoff_base": "restart_backoff_base",
-                "restart_backoff_max": "restart_backoff_max",
-            }
-            for key, target in supervisor_fields.items():
-                if key in supervisor:
-                    settings[target] = supervisor[key]
+        settings: dict[str, Any] = {}
+        for section, fields in _TOML_FIELDS.items():
+            values = raw.get(section)
+            if not isinstance(values, dict):
+                continue
+            for key, target in fields.items():
+                if key in values:
+                    settings[target] = values[key]
 
         return settings
