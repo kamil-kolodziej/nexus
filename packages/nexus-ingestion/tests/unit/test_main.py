@@ -2,9 +2,27 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, patch
+import asyncio
+import signal
+import socket
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
+from nexus_common.schemas.enums import EventType, Severity
+from nexus_common.schemas.health_alert import HealthAlert
+from nexus_common.schemas.market_event import MarketEvent
+from nexus_ingestion import main
+from nexus_ingestion.adapters.base import BaseAdapter
+
+
+@pytest.fixture(autouse=True)
+def _keep_logging_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real function caches bound loggers, after which `capture_logs` captures nothing."""
+    monkeypatch.setattr(main, "configure_logging", lambda **_kw: None)
 
 
 class _StopAfterRedis(Exception):
@@ -14,8 +32,6 @@ class _StopAfterRedis(Exception):
 async def test_run_uses_short_socket_timeout_and_single_retry(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("NEXUS_CONFIG_FILE", raising=False)
-    from nexus_ingestion import main
-
     factory = AsyncMock(side_effect=_StopAfterRedis)
     with patch.object(main, "create_redis_client", factory), pytest.raises(_StopAfterRedis):
         await main.run()
@@ -43,8 +59,6 @@ async def test_run_registers_exchange_adapter_only_with_assets(
     monkeypatch.delenv("NEXUS_CONFIG_FILE", raising=False)
     monkeypatch.setenv("NEXUS_SUBSCRIBED_ASSETS", assets)
     monkeypatch.setenv("NEXUS_NEWS_SOURCES", '[{"name": "feed", "url": "https://example.com/rss"}]')
-    from nexus_ingestion import main
-
     registered: list[str] = []
 
     async def start(service: main.IngestionService) -> None:
@@ -119,4 +133,150 @@ async def test_run_flushes_the_drop_log_of_every_adapter_periodically(
     assert [(hook.__func__.__name__, hook.__self__.adapter_id) for hook in hooks] == [
         ("flush_drop_logs", "binance:exchange"),
         ("flush_drop_logs", "feed:news"),
+    ]
+
+
+class _FakeRedis:
+    def __init__(self) -> None:
+        self.added: list[tuple[str, dict[str, str]]] = []
+        self.aclose = AsyncMock()
+
+    async def xadd(self, stream: str, fields: dict[str, str], **_kwargs: Any) -> str:
+        self.added.append((stream, fields))
+        return "1-0"
+
+
+class _FakeExchangeAdapter(BaseAdapter):
+    """Stands in for `ExchangeAdapter`: one tick, one article and one alert, then stays up."""
+
+    def __init__(
+        self,
+        exchange_id: str,
+        *,
+        event_callback: Callable[[MarketEvent], Any],
+        health_callback: Callable[[HealthAlert], Any],
+        **_kwargs: Any,
+    ) -> None:
+        super().__init__(adapter_id=f"{exchange_id}:exchange", adapter_type="exchange")
+        self._event_callback = event_callback
+        self._health_callback = health_callback
+
+    def expected_streams(self) -> list[tuple[str, EventType]]:
+        return []
+
+    async def connect(self) -> None:
+        pass
+
+    async def subscribe(self) -> None:
+        pass
+
+    async def run(self) -> None:
+        for event_type in (EventType.TICK, EventType.NEWS_ARTICLE):
+            await self._emit_event(
+                MarketEvent(
+                    source=self.adapter_id,
+                    asset="BTC/USDT",
+                    timestamp=datetime.now(UTC),
+                    event_type=event_type,
+                    payload={},
+                )
+            )
+        await self._health_callback(
+            HealthAlert(
+                alert_type="TEST_ALERT",
+                adapter_id=self.adapter_id,
+                severity=Severity.LOW,
+                timestamp=datetime.now(UTC),
+                message="test",
+            )
+        )
+        await asyncio.Event().wait()
+
+    async def stop(self) -> None:
+        pass
+
+
+class _Infrastructure:
+    """Fake Redis, database and exchange for a `run()` that serves `/health` for real."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.redis = _FakeRedis()
+        self.conn = MagicMock()
+        self.conn.copy_records_to_table = AsyncMock()
+        self.pool = MagicMock()
+        self.pool.acquire.return_value.__aenter__.return_value = self.conn
+        self.pool.close = AsyncMock()
+        self.create_pool = AsyncMock(return_value=self.pool)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            self.health_port = sock.getsockname()[1]
+        monkeypatch.setenv("NEXUS_HEALTH_PORT", str(self.health_port))
+        monkeypatch.setattr(main, "create_redis_client", AsyncMock(return_value=self.redis))
+        monkeypatch.setattr("asyncpg.create_pool", self.create_pool)
+        monkeypatch.setattr(main, "ExchangeAdapter", _FakeExchangeAdapter)
+
+
+async def _run_until_healthy_then_shut_down(
+    monkeypatch: pytest.MonkeyPatch, health_port: int
+) -> httpx.Response:
+    """Run the entry point, read `/health`, call the signal handlers and wait for the end."""
+    handlers: dict[int, tuple[Callable[..., Any], tuple[Any, ...]]] = {}
+    monkeypatch.setattr(
+        asyncio.get_running_loop(),
+        "add_signal_handler",
+        lambda sig, callback, *args: handlers.update({sig: (callback, args)}),
+    )
+    task = asyncio.create_task(main.run())
+    try:
+        async with asyncio.timeout(10), httpx.AsyncClient(trust_env=False) as client:
+            while True:
+                if task.done():
+                    task.result()
+                    pytest.fail("run() returned without a shutdown signal")
+                try:
+                    response = await client.get(f"http://127.0.0.1:{health_port}/health")
+                    break
+                except httpx.ConnectError:
+                    await asyncio.sleep(0.05)
+        assert set(handlers) == {signal.SIGTERM, signal.SIGINT}
+        for callback, args in handlers.values():
+            callback(*args)
+        await asyncio.wait_for(task, timeout=10)
+    finally:
+        task.cancel()
+    return response
+
+
+async def test_run_wires_and_shuts_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    dsn = "postgresql://wiring-test/nexus"
+    monkeypatch.setenv("NEXUS_TIMESCALEDB_DSN", dsn)
+    infra = _Infrastructure(monkeypatch)
+
+    response = await _run_until_healthy_then_shut_down(monkeypatch, infra.health_port)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["serviceId"] == "nexus-ingestion"
+    assert set(body["checks"]) == {"adapter:connections", "redis:publisher", "timescale:writer"}
+    assert infra.create_pool.await_args.args == (dsn,)
+    written = infra.conn.copy_records_to_table.await_args_list
+    assert {c.args[0] for c in written} == {"market_events"}
+    assert sum(len(c.kwargs["records"]) for c in written) == 2
+    infra.pool.close.assert_awaited_once()
+    infra.redis.aclose.assert_awaited_once()
+
+
+async def test_run_uses_configured_stream_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NEXUS_MARKET_EVENTS_STREAM", "test:market")
+    monkeypatch.setenv("NEXUS_NEWS_EVENTS_STREAM", "test:news")
+    monkeypatch.setenv("NEXUS_HEALTH_EVENTS_STREAM", "test:health")
+    infra = _Infrastructure(monkeypatch)
+
+    await _run_until_healthy_then_shut_down(monkeypatch, infra.health_port)
+
+    routed = [(s, f.get("event_type", f.get("alert_type"))) for s, f in infra.redis.added]
+    assert sorted(routed) == [
+        ("test:health", "TEST_ALERT"),
+        ("test:market", "TICK"),
+        ("test:news", "NEWS_ARTICLE"),
     ]
