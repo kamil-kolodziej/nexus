@@ -25,9 +25,11 @@ class RedisPublisher:
     """Publishes events to a Redis Stream and keeps them in memory while Redis is unreachable.
 
     When XADD fails, the event starts a backlog in a bounded buffer. While a backlog exists,
-    publish() only appends to it; a background task drains it in chunks, oldest first, so order
-    is preserved and recovery does not depend on the next event. When the buffer is full the
-    oldest events are dropped, which is logged, counted and reported by one alert after recovery.
+    publish() only appends to it; a background task drains it in chunks, oldest first, so recovery
+    does not depend on the next event. Events are written in the order of the publish() calls,
+    except that concurrent calls racing the start of an outage may be buffered in another order.
+    When the buffer is full the oldest events are dropped, which is logged, counted and reported
+    by one alert after recovery.
     Delivery is at-least-once: a chunk whose reply was lost is sent again.
 
     flush_interval: seconds between two drain attempts of the background task.
@@ -103,7 +105,11 @@ class RedisPublisher:
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(self.flush(), timeout=self._stop_timeout)
         if self._buffer:
-            self._logger.error("redis_buffer_discarded_on_stop", count=len(self._buffer))
+            self._logger.error(
+                "redis_buffer_discarded_on_stop",
+                count=len(self._buffer),
+                dropped=self._dropped_since_recovery,
+            )
 
     async def _flush_loop(self) -> None:
         while self._running:
@@ -195,7 +201,9 @@ class RedisPublisher:
                 self._connected = True
                 self._overflow_logged_at = None
                 self._dropped_since_log = 0
-                self._logger.info("redis_buffer_flushed", flushed=flushed)
+                self._logger.info(
+                    "redis_buffer_flushed", flushed=flushed, dropped=self._dropped_since_recovery
+                )
             return 0
 
     async def _report_dropped(self) -> None:
@@ -217,6 +225,9 @@ class RedisPublisher:
             result = self._health_callback(alert)
             if asyncio.iscoroutine(result):
                 await result
+        except asyncio.CancelledError:
+            self._dropped_since_recovery += dropped  # stop() flushes again and sends the alert
+            raise
         except Exception:
             self._logger.error("redis_overflow_alert_failed", dropped=dropped, exc_info=True)
 

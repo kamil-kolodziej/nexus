@@ -48,8 +48,9 @@ services:
         condition: service_healthy
       timescaledb:
         condition: service_healthy
-    # Shutdown with an unavailable database takes up to 28 s; Docker's default is 10 s.
-    stop_grace_period: 30s
+    # Shutdown takes up to 28 s with an unavailable database, plus 5 s for the last attempt to send the Redis
+    # backlog, plus the timeouts of health alerts and open health requests. Docker's default is 10 s.
+    stop_grace_period: 60s
     restart: unless-stopped
 
   nexus-sentiment:

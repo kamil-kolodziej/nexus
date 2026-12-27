@@ -109,8 +109,9 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   keeps the adapter unhealthy until data arrives.
 - **Redis**: Streams only (`XADD` with approximate `MAXLEN`); no Pub/Sub, no key/value state. Ingestion's
   `RedisPublisher` buffers in a bounded deque on failure. While a backlog exists, `publish` only appends to it; a
-  background task drains it in order, in pipelines of at most 500 commands, every 5 s and once more (at most 5 s) on
-  stop. Overflow drops the oldest events; it is logged and counted (`dropped_total`), and one `REDIS_BUFFER_OVERFLOW`
+  background task drains it oldest first, in pipelines of at most 500 commands, every 5 s and once more (at most 5 s)
+  on stop. Order is kept per publisher, except between concurrent `publish` calls that race the start of an outage.
+  Overflow drops the oldest events; it is logged and counted (`dropped_total`), and one `REDIS_BUFFER_OVERFLOW`
   alert is sent after recovery. Delivery is at-least-once: a chunk whose reply was lost is sent again. Events still
   buffered after the last attempt are lost (`redis_buffer_discarded_on_stop`). `HealthPublisher` never buffers.
   `create_redis_client` always sets explicit socket timeouts (the redis-py default differs between 7 and 8) and uses the

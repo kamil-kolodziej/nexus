@@ -467,6 +467,47 @@ class TestAlerts:
             flush.cancel()
             await asyncio.gather(flush, return_exceptions=True)
 
+    @pytest.mark.asyncio
+    async def test_recovery_log_has_the_dropped_count(self) -> None:
+        redis = _FakeRedis()
+        pub = RedisPublisher(redis, "test:stream", buffer_max=2)
+        for i in range(5):
+            await pub.publish(_fields(i))
+        redis.up = True
+
+        with structlog.testing.capture_logs() as logs:
+            await pub.flush()
+
+        flushed = [e for e in logs if e["event"] == "redis_buffer_flushed"]
+        assert [(e["flushed"], e["dropped"]) for e in flushed] == [(2, 3)]
+
+    @pytest.mark.asyncio
+    async def test_alert_cancelled_by_stop_is_sent_by_the_final_flush(self) -> None:
+        redis = _FakeRedis()
+        never_set = asyncio.Event()
+        messages: list[str] = []
+
+        async def hang_once(alert: HealthAlert) -> None:
+            messages.append(alert.message)
+            if len(messages) == 1:
+                await never_set.wait()
+
+        pub = RedisPublisher(
+            redis, "test:stream", buffer_max=2, flush_interval=0.01, health_callback=hang_once
+        )
+        for i in range(5):
+            await pub.publish(_fields(i))
+        redis.up = True
+        await pub.start()
+        async with asyncio.timeout(1):
+            while not messages:
+                await asyncio.sleep(0.01)
+
+        await pub.stop()
+
+        assert len(messages) == 2
+        assert messages[1].startswith("3 events were dropped")
+
 
 class TestStop:
     @pytest.mark.asyncio
@@ -508,6 +549,18 @@ class TestStop:
         assert [(e["log_level"], e["count"], e["stream"]) for e in discarded] == [
             ("error", 3, "test:stream")
         ]
+
+    @pytest.mark.asyncio
+    async def test_stop_logs_events_dropped_before_the_discard(self) -> None:
+        pub = RedisPublisher(_FakeRedis(), "test:stream", buffer_max=2)
+        for i in range(5):
+            await pub.publish(_fields(i))
+
+        with structlog.testing.capture_logs() as logs:
+            await pub.stop()
+
+        discarded = [e for e in logs if e["event"] == "redis_buffer_discarded_on_stop"]
+        assert [(e["count"], e["dropped"]) for e in discarded] == [(2, 3)]
 
     @pytest.mark.parametrize("started", [True, False])
     @pytest.mark.asyncio
