@@ -34,10 +34,12 @@ class ExchangeAdapter(BaseAdapter):
         max_reconnect_attempts: int = 10,
         event_callback: Callable[[MarketEvent], Any] | None = None,
         health_callback: Callable[[HealthAlert], Any] | None = None,
+        malformed_callback: Callable[[str, str], None] | None = None,
     ) -> None:
         super().__init__(
             adapter_id=f"{exchange_id}:exchange",
             adapter_type="exchange",
+            malformed_callback=malformed_callback,
         )
         self._exchange_id = exchange_id
         self._api_key: SecretStr = api_key
@@ -263,7 +265,7 @@ class ExchangeAdapter(BaseAdapter):
             volume = ticker.get("quoteVolume") or ticker.get("baseVolume") or 0
 
             if not all(v is not None and v > 0 for v in (bid, ask, last)):
-                self.record_malformed()
+                self.record_malformed("invalid_price")
                 return None
 
             ts = self._parse_timestamp(ticker.get("timestamp"))

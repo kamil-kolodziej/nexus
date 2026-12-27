@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import abc
 import asyncio
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -16,6 +17,8 @@ from pydantic import ValidationError
 
 _logger = structlog.get_logger()
 
+_DROP_LOG_INTERVAL_S = 60.0
+
 
 def _first_error(exc: ValueError) -> str:
     """Short reason of a failed validation, without the full payload."""
@@ -27,7 +30,13 @@ def _first_error(exc: ValueError) -> str:
 class BaseAdapter(abc.ABC):
     """Abstract base class for all ingestion adapters."""
 
-    def __init__(self, adapter_id: str, adapter_type: str) -> None:
+    def __init__(
+        self,
+        adapter_id: str,
+        adapter_type: str,
+        *,
+        malformed_callback: Callable[[str, str], None] | None = None,
+    ) -> None:
         self._adapter_id = adapter_id
         self._adapter_type = adapter_type
         self._status = AdapterStatus.CONNECTED
@@ -37,6 +46,10 @@ class BaseAdapter(abc.ABC):
         self._malformed_count = 0
         self._event_callback: Callable[[MarketEvent], Any] | None = None
         self._health_callback: Callable[[HealthAlert], Any] | None = None
+        self._malformed_callback = malformed_callback  # (adapter_id, reason)
+        self._logger = structlog.get_logger().bind(adapter_id=adapter_id)
+        # reason -> (monotonic time of the last warning, drops since then)
+        self._drop_log_state: dict[str, tuple[float, int]] = {}
 
     @property
     def adapter_id(self) -> str:
@@ -76,9 +89,29 @@ class BaseAdapter(abc.ABC):
         """Mark that an error occurred."""
         self._error_count += 1
 
-    def record_malformed(self) -> None:
+    def record_malformed(self, reason: str = "invalid") -> None:
         """Mark that a malformed event was dropped."""
         self._malformed_count += 1
+        self._log_drop("event_dropped_malformed", reason)
+        if self._malformed_callback is not None:
+            try:
+                self._malformed_callback(self._adapter_id, reason)
+            except Exception:
+                self._logger.error("malformed_callback_failed", exc_info=True)
+
+    def _log_drop(self, event: str, reason: str, **fields: Any) -> None:
+        """Warn about the first drop of a reason, then at most once per interval with a count."""
+        now = time.monotonic()
+        state = self._drop_log_state.get(reason)
+        dropped = 1
+        if state is not None:
+            logged_at, unreported = state
+            dropped += unreported
+            if now - logged_at < _DROP_LOG_INTERVAL_S:
+                self._drop_log_state[reason] = (logged_at, dropped)
+                return
+        self._drop_log_state[reason] = (now, 0)
+        self._logger.warning(event, reason=reason, dropped=dropped, **fields)
 
     async def _emit_event(self, event: MarketEvent) -> bool:
         """Validate, count and forward an event. Returns False if it was dropped as malformed."""

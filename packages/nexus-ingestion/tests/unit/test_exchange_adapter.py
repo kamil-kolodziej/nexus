@@ -20,6 +20,7 @@ from nexus_common.schemas.enums import AdapterStatus, EventType
 from nexus_common.schemas.health_alert import HealthAlert
 from nexus_common.schemas.market_event import MarketEvent
 from nexus_ingestion.adapters.exchange_adapter import ExchangeAdapter
+from structlog.testing import capture_logs
 
 
 @pytest.fixture
@@ -1568,3 +1569,57 @@ class TestTransitionNoCallback:
         adapter.status = AdapterStatus.RECONNECTING
         await adapter._check_and_transition_to_down(1)
         async_cb.assert_awaited_once()
+
+
+class TestDropReporting:
+    """Dropped events are counted with a reason, logged and reported."""
+
+    def test_malformed_callback_called_with_adapter_id_and_reason(self) -> None:
+        calls: list[tuple[str, str]] = []
+        a = ExchangeAdapter("binance", malformed_callback=lambda i, r: calls.append((i, r)))
+
+        a._normalize_tick("BTC/USDT", {"bid": None, "ask": None, "last": 1.0})
+
+        assert calls == [("binance:exchange", "invalid_price")]
+
+    def test_callback_exception_does_not_break_adapter(self) -> None:
+        def broken(adapter_id: str, reason: str) -> None:
+            raise RuntimeError("callback bug")
+
+        a = ExchangeAdapter("binance", malformed_callback=broken)
+
+        with capture_logs() as logs:
+            event = a._normalize_trade("BTC/USDT", {"price": None})
+
+        assert event is None
+        assert a.health.malformed_count == 1
+        assert [e["event"] for e in logs if e["log_level"] == "error"] == [
+            "malformed_callback_failed"
+        ]
+
+    def test_warning_logged_once_per_minute_per_reason(self) -> None:
+        a = ExchangeAdapter("binance")
+        clock = "nexus_ingestion.adapters.base.time.monotonic"
+
+        with capture_logs() as logs:
+            with patch(clock, return_value=1000.0):
+                a.record_malformed("invalid_price")
+                a.record_malformed("invalid_price")
+                a.record_malformed("empty_book")
+            with patch(clock, return_value=1059.0):
+                a.record_malformed("invalid_price")
+            with patch(clock, return_value=1060.0):
+                a.record_malformed("invalid_price")
+            with patch(clock, return_value=1061.0):
+                a.record_malformed("invalid_price")
+
+        warnings = [
+            (e["event"], e["adapter_id"], e["reason"], e["dropped"])
+            for e in logs
+            if e["log_level"] == "warning"
+        ]
+        assert warnings == [
+            ("event_dropped_malformed", "binance:exchange", "invalid_price", 1),
+            ("event_dropped_malformed", "binance:exchange", "empty_book", 1),
+            ("event_dropped_malformed", "binance:exchange", "invalid_price", 3),
+        ]
