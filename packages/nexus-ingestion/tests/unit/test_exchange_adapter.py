@@ -97,6 +97,22 @@ class TestOrderBookNormalization:
         event = adapter._normalize_order_book("BTC/USDT", ob)
         assert event is None
 
+    def test_asks_only_book_has_positive_depth(self, adapter: ExchangeAdapter) -> None:
+        ob = {"bids": [], "asks": [[2.0, 1.0], [3.0, 1.0]], "timestamp": int(time.time() * 1000)}
+
+        event = adapter._normalize_order_book("BTC/USDT", ob)
+
+        assert event is not None
+        assert event.payload["depth"] == 2
+
+    def test_bids_only_book_has_positive_depth(self, adapter: ExchangeAdapter) -> None:
+        ob = {"bids": [[1.0, 1.0]], "asks": [], "timestamp": int(time.time() * 1000)}
+
+        event = adapter._normalize_order_book("BTC/USDT", ob)
+
+        assert event is not None
+        assert event.payload["depth"] == 1
+
     def test_payload_not_affected_by_later_book_updates(self, adapter: ExchangeAdapter) -> None:
         from ccxt.async_support.base.ws.order_book import OrderBook
 

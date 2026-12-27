@@ -290,7 +290,7 @@ class ExchangeAdapter(BaseAdapter):
             # event is serialised later than it is created.
             bids = [[float(price), float(size)] for price, size, *_ in ob.get("bids", [])[:10]]
             asks = [[float(price), float(size)] for price, size, *_ in ob.get("asks", [])[:10]]
-            depth = len(bids)
+            depth = max(len(bids), len(asks))
 
             if not bids and not asks:
                 self.record_malformed()
