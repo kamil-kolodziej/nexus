@@ -18,7 +18,7 @@ _logger = structlog.get_logger()
 
 
 def _first_error(exc: ValueError) -> str:
-    """Short reason of a failed validation, without the payload."""
+    """Short reason of a failed validation, without the full payload."""
     if isinstance(exc, ValidationError):
         return str(exc.errors()[0]["msg"])
     return str(exc)
