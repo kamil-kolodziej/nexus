@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import signal
 import socket
+import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 import structlog
+import uvloop
 from nexus_common.schemas.enums import EventType
 from nexus_common.schemas.market_event import MarketEvent
 from nexus_sentiment import main
@@ -246,3 +248,30 @@ async def test_capture_logs_still_works_after_run(monkeypatch: pytest.MonkeyPatc
         main.logger.info("probe")
 
     assert [entry["event"] for entry in logs] == ["probe"]
+
+
+def _loop_factories_of_main(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Call ``main()`` without running anything; return the loop factory it asked for."""
+    factories: list[Any] = []
+
+    async def run() -> None:
+        pass
+
+    def asyncio_run(coro: Any, *, loop_factory: Any = None) -> None:
+        coro.close()
+        factories.append(loop_factory)
+
+    monkeypatch.setattr(main, "run", run)
+    monkeypatch.setattr(asyncio, "run", asyncio_run)
+    main.main()
+    return factories
+
+
+def test_main_runs_on_uvloop_when_available(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _loop_factories_of_main(monkeypatch) == [uvloop.new_event_loop]
+
+
+def test_main_falls_back_to_asyncio_without_uvloop(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "uvloop", None)  # makes `import uvloop` raise ImportError
+
+    assert _loop_factories_of_main(monkeypatch) == [None]

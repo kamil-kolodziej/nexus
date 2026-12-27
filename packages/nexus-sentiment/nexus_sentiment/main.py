@@ -144,17 +144,18 @@ async def run() -> None:
 
 
 def main() -> None:
-    """Synchronous entry point."""
+    """Synchronous entry point: runs the async main on uvloop when it is installed."""
+    loop_factory = None
     try:
         import uvloop
 
-        uvloop.install()
+        loop_factory = uvloop.new_event_loop
         logger.info("uvloop_installed")
     except ImportError:
         logger.info("uvloop_unavailable")
 
     try:
-        asyncio.run(run())
+        asyncio.run(run(), loop_factory=loop_factory)
     except KeyboardInterrupt:
         pass
 
