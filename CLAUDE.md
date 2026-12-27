@@ -84,10 +84,10 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
 - **Adapters** subclass `BaseAdapter` (`connect / subscribe / run / stop`) and reach the rest of the service only
   through the injected `event_callback`, `health_callback` and `malformed_callback`. Report dropped events through
   `record_malformed(reason)` / `record_stale()`; the `malformed_callback` reaches the `GapDetector`, which sends one
-  `MALFORMED_SPIKE` per spike. Each drop reason is logged at WARNING at most once a minute. Emit with `await self._emit_event(event)` (validates the
-  payload against its model (an invalid event is counted as malformed and dropped), counts the event, accepts sync or
-  async callbacks). Adapters never import publishers or writers; `main.py` wires everything (and registers no exchange
-  adapter when `subscribed_assets` is empty).
+  `MALFORMED_SPIKE` per spike. Each drop reason is logged at WARNING at most once a minute. Emit with
+  `await self._emit_event(event)` (validates the payload against its model (an invalid event is counted as malformed
+  and dropped), counts the event, accepts sync or async callbacks). Adapters never import publishers or writers;
+  `main.py` wires everything (and registers no exchange adapter when `subscribed_assets` is empty).
 - **Data gaps**: `main.py` registers every subscribed stream with `GapDetector.expect` (from
   `ExchangeAdapter.expected_streams()`), so one that never delivers is reported too. A stream is adapter + asset +
   event type; its threshold is `gap_threshold` times 1 (ticker, order book), 3 (1m candles) or 5 (trades). Other event
