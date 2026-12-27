@@ -134,6 +134,8 @@ class NewsArticle(BaseModel):
 class SentimentScore(BaseModel):
     """Sentiment score produced by NLP inference on a news article."""
 
+    model_config = _FINITE
+
     article_url: str = Field(min_length=1)
     asset: str | None = None
     score: float = Field(ge=-1.0, le=1.0)

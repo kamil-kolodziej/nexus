@@ -21,6 +21,7 @@ from nexus_common.schemas.market_event import (
     MarketEvent,
     NewsArticle,
     OrderBookUpdate,
+    SentimentScore,
     Tick,
     Trade,
 )
@@ -154,7 +155,9 @@ class TestOrderBookProperties:
 
 
 class TestOrderBookFiniteNumbers:
-    @pytest.mark.parametrize("value", [float("nan"), float("inf")], ids=["nan", "inf"])
+    @pytest.mark.parametrize(
+        "value", [float("nan"), float("inf"), float("-inf")], ids=["nan", "inf", "-inf"]
+    )
     @pytest.mark.parametrize("position", [0, 1], ids=["price", "quantity"])
     @pytest.mark.parametrize("side", ["bids", "asks"])
     def test_non_finite_level_rejected(self, side: str, position: int, value: float) -> None:
@@ -166,29 +169,44 @@ class TestOrderBookFiniteNumbers:
             OrderBookUpdate.model_validate(payload)
 
 
-_VALID_PAYLOADS: dict[type[Tick | Trade | Candle], dict[str, object]] = {
+_VALID_PAYLOADS: dict[type[Tick | Trade | Candle | SentimentScore], dict[str, object]] = {
     Tick: {"bid": 1.0, "ask": 2.0, "last": 1.0, "volume_24h": 1.0},
     Trade: {"trade_id": "1", "price": 1.0, "amount": 1.0, "side": "buy"},
     Candle: {"open": 2.0, "high": 3.0, "low": 1.0, "close": 2.0, "volume": 1.0, "timeframe": "1m"},
+    SentimentScore: {
+        "article_url": "https://example.com/a",
+        "score": 0.0,
+        "confidence": 0.5,
+        "sentiment_label": "neutral",
+        "model_id": "vader",
+    },
 }
 
 
 class TestScalarFiniteNumbers:
-    @pytest.mark.parametrize("value", [float("nan"), float("inf")], ids=["nan", "inf"])
+    @pytest.mark.parametrize(
+        "value", [float("nan"), float("inf"), float("-inf")], ids=["nan", "inf", "-inf"]
+    )
     @pytest.mark.parametrize(
         ("model", "field"),
         [
+            (Tick, "bid"),
             (Tick, "ask"),
             (Tick, "last"),
             (Tick, "volume_24h"),
             (Trade, "price"),
             (Trade, "amount"),
+            (Candle, "open"),
             (Candle, "high"),
+            (Candle, "low"),
+            (Candle, "close"),
             (Candle, "volume"),
+            (SentimentScore, "score"),
+            (SentimentScore, "confidence"),
         ],
     )
     def test_non_finite_field_rejected(
-        self, model: type[Tick | Trade | Candle], field: str, value: float
+        self, model: type[Tick | Trade | Candle | SentimentScore], field: str, value: float
     ) -> None:
         with pytest.raises(ValueError, match="finite number"):
             model.model_validate(_VALID_PAYLOADS[model] | {field: value})
