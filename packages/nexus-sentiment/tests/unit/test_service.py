@@ -1397,4 +1397,4 @@ class TestSentimentServiceRedisClose:
 
         await svc.stop()
 
-        assert order == ["alert", "writer", "processor", "redis"]
+        assert order == ["writer", "processor", "alert", "redis"]

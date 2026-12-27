@@ -144,8 +144,6 @@ class SentimentService:
             except asyncio.CancelledError:
                 pass
 
-        await self._report_malformed(force=True)
-
         if self._health_endpoint:
             await self._health_endpoint.stop()
 
@@ -153,6 +151,9 @@ class SentimentService:
             await self._timescale_writer.stop()
 
         await self._processor.close()
+
+        # After the writer: a hanging Redis must not use up the time left for flushing rows
+        await self._report_malformed(force=True)
         # Last: the alert above and the writer's alerts go through it
         await self._redis.aclose()  # type: ignore[attr-defined]
         logger.info("sentiment_service_stopped")
