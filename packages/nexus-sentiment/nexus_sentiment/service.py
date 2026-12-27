@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -26,6 +27,11 @@ if TYPE_CHECKING:
     from nexus_sentiment.publishers.score_publisher import ScorePublisher
 
 logger = structlog.get_logger()
+
+# A new major version of the news schema may change the payload layout
+SUPPORTED_NEWS_SCHEMA_MAJOR = 1
+# Seconds over which dropped messages are collected into one alert
+MALFORMED_ALERT_INTERVAL = 60.0
 
 
 class SentimentService:
@@ -54,6 +60,10 @@ class SentimentService:
         self._events_processed = 0
         self._errors = 0
         self._consecutive_inference_errors = 0
+        self._malformed_count = 0
+        self._malformed_unreported = 0
+        self._malformed_window_start = 0.0
+        self._malformed_last_id = ""
         self._running = False
         self._stopping = False
         self._inflight: set[str] = set()
@@ -62,6 +72,11 @@ class SentimentService:
         self._health_task: asyncio.Task[None] | None = None
         self._sweep_task: asyncio.Task[None] | None = None
         self._consumer_name = f"consumer-{id(self)}"
+
+    @property
+    def malformed_count(self) -> int:
+        """Messages dropped as malformed or of an unsupported schema since the start."""
+        return self._malformed_count
 
     async def start(self) -> None:
         """Start consumer loop, health endpoint, and claim sweep as independent tasks."""
@@ -129,6 +144,8 @@ class SentimentService:
             except asyncio.CancelledError:
                 pass
 
+        await self._report_malformed(force=True)
+
         if self._health_endpoint:
             await self._health_endpoint.stop()
 
@@ -153,6 +170,9 @@ class SentimentService:
         """Main consumer loop: read new messages one by one and process them."""
         while self._running:
             try:
+                # The read blocks for at most block_timeout, so a due alert is not held for long
+                await self._report_malformed()
+
                 messages = await self._redis.xreadgroup(
                     self._config.consumer_group,
                     self._consumer_name,
@@ -204,7 +224,16 @@ class SentimentService:
             event = MarketEvent.from_redis_fields(fields)
         except Exception:
             logger.warning("malformed_market_event", message_id=message_id, exc_info=True)
-            await self._ack(message_id)
+            await self._drop_malformed(message_id)
+            return
+
+        if int(event.schema_version.split(".")[0]) != SUPPORTED_NEWS_SCHEMA_MAJOR:
+            logger.warning(
+                "unsupported_schema_version",
+                message_id=message_id,
+                schema_version=event.schema_version,
+            )
+            await self._drop_malformed(message_id)
             return
 
         # Validate NewsArticle payload
@@ -216,7 +245,7 @@ class SentimentService:
                 message_id=message_id,
                 exc_info=True,
             )
-            await self._ack(message_id)
+            await self._drop_malformed(message_id)
             return
 
         # Combine headline + body_summary
@@ -441,6 +470,31 @@ class SentimentService:
         await self._redis.xack(  # type: ignore[no-untyped-call]
             self._config.input_stream, self._config.consumer_group, message_id
         )
+
+    async def _drop_malformed(self, message_id: str) -> None:
+        """ACK and count a message that cannot be scored."""
+        await self._ack(message_id)
+        # A window that has ended is reported before this message opens the next one
+        await self._report_malformed()
+        if not self._malformed_unreported:
+            self._malformed_window_start = time.monotonic()
+        self._malformed_unreported += 1
+        self._malformed_count += 1
+        self._malformed_last_id = message_id
+
+    async def _report_malformed(self, *, force: bool = False) -> None:
+        """Alert about the dropped messages once their window has ended (at once with ``force``)."""
+        if not self._malformed_unreported:
+            return
+        if not force and time.monotonic() - self._malformed_window_start < MALFORMED_ALERT_INTERVAL:
+            return
+        message = (
+            f"{self._malformed_unreported} malformed news message(s) dropped, "
+            f"latest message_id {self._malformed_last_id}"
+        )
+        # Reset before the await: the consumer loop and the sweep both get here
+        self._malformed_unreported = 0
+        await self._emit_health_alert("MALFORMED_EVENT", Severity.LOW, message)
 
     async def _emit_health_alert(self, alert_type: str, severity: Severity, message: str) -> None:
         """Emit a health alert via HealthPublisher."""

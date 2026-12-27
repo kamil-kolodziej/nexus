@@ -7,6 +7,7 @@ import json
 import threading
 import time
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import nexus_sentiment.service as service_module
@@ -1264,3 +1265,118 @@ class TestSentimentServiceGracefulStop:
         health_endpoint.start.assert_not_awaited()
         assert svc._consumer_task is None
         assert svc._sweep_task is None
+
+
+def _news_event_with_version(schema_version):
+    return {**_make_news_event(), "schema_version": schema_version}
+
+
+class TestSentimentServiceSchemaVersion:
+    """Only the supported major version of the news schema is scored."""
+
+    async def test_unsupported_schema_major_is_acked_and_not_scored(self, logs):
+        svc = _make_service()
+
+        await svc._process_message("msg-2x", _news_event_with_version("2.0.0"))
+
+        svc._mock_redis.xack.assert_awaited_once_with(
+            "nexus:news-events", "nexus-sentiment-group", "msg-2x"
+        )
+        svc._mock_proc.analyze.assert_not_called()
+        svc._mock_pub.publish_and_ack.assert_not_awaited()
+        assert svc.malformed_count == 1
+        [entry] = _events_named(logs, "unsupported_schema_version")
+        assert entry["message_id"] == "msg-2x"
+        assert entry["schema_version"] == "2.0.0"
+
+    @pytest.mark.parametrize("schema_version", ["1.0.0", "1.4.2"])
+    async def test_compatible_minor_version_is_scored(self, schema_version):
+        svc = _make_service()
+
+        await svc._process_message("msg-1", _news_event_with_version(schema_version))
+
+        assert svc._mock_proc.analyze.call_count == 1
+        _assert_acked_with_scores(svc._mock_redis, svc._mock_pub)
+        assert svc.malformed_count == 0
+
+
+class _Clock:
+    """Replaces the service's view of ``time``; the event loop keeps the real clock."""
+
+    def __init__(self, monkeypatch):
+        self.now = 1000.0
+        monkeypatch.setattr(service_module, "time", SimpleNamespace(monotonic=lambda: self.now))
+
+
+async def _run_consumer_once(svc):
+    """Let the consumer loop go around once with nothing to read."""
+
+    async def read(*_a, **_kw):
+        svc._running = False
+        return []
+
+    svc._mock_redis.xreadgroup = AsyncMock(side_effect=read)
+    svc._running = True
+    await asyncio.wait_for(svc._consumer_loop(), timeout=1)
+
+
+def _alerts(svc):
+    return [c.args[0] for c in svc._mock_health_pub.publish.await_args_list]
+
+
+class TestSentimentServiceMalformedInput:
+    """Dropped messages are counted and reported with at most one alert per minute."""
+
+    async def test_malformed_alert_is_rate_limited(self, monkeypatch):
+        clock = _Clock(monkeypatch)
+        svc = _make_service()
+        bad_payload = {**_make_news_event(), "payload": "{}"}
+        inputs = [{"bad": "data"}, bad_payload, _news_event_with_version("2.0.0")]
+
+        for n in range(10):
+            clock.now = 1000.0 + n * 5
+            await svc._process_message(f"bad-{n}", inputs[n % 3])
+        clock.now = 1059.0
+        await _run_consumer_once(svc)
+        assert _alerts(svc) == []
+
+        clock.now = 1060.0
+        await _run_consumer_once(svc)
+        [alert] = _alerts(svc)
+        assert alert.alert_type == "MALFORMED_EVENT"
+        assert alert.severity == "LOW"
+        assert alert.adapter_id == "nexus-sentiment"
+        assert alert.message == "10 malformed news message(s) dropped, latest message_id bad-9"
+        assert svc.malformed_count == 10
+
+        clock.now = 1061.0
+        await svc._process_message("bad-late", {"bad": "data"})
+        clock.now = 1121.0
+        await _run_consumer_once(svc)
+        assert [a.message for a in _alerts(svc)[1:]] == [
+            "1 malformed news message(s) dropped, latest message_id bad-late"
+        ]
+        assert svc.malformed_count == 11
+
+    async def test_message_after_the_window_is_not_added_to_the_old_alert(self, monkeypatch):
+        clock = _Clock(monkeypatch)
+        svc = _make_service()
+
+        await svc._process_message("bad-1", {"bad": "data"})
+        clock.now += 61
+        await svc._process_message("bad-2", {"bad": "data"})
+
+        assert [a.message for a in _alerts(svc)] == [
+            "1 malformed news message(s) dropped, latest message_id bad-1"
+        ]
+
+    async def test_stop_reports_messages_not_yet_alerted(self, monkeypatch):
+        _Clock(monkeypatch)
+        svc = _make_service()
+        await svc._process_message("bad-1", {"bad": "data"})
+
+        await svc.stop()
+
+        assert [a.message for a in _alerts(svc)] == [
+            "1 malformed news message(s) dropped, latest message_id bad-1"
+        ]

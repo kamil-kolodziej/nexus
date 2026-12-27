@@ -130,8 +130,9 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   `DEAD_LETTER_CLAIMED` alert. The sweep claims one entry per call, because every claim counts as a delivery. Two
   failures are not retried, because the message is already ACKed: a command that fails while `EXEC` runs (see
   Pitfalls), and a reply to `EXEC` that is lost after Redis applied it. In the second case the scores are in the
-  output stream, but their TimescaleDB rows are never queued. Malformed messages are ACKed at once. Messages are
-  processed one at a time. `stop()` waits up to `shutdown_timeout` s for the message in progress; one that does not
+  output stream, but their TimescaleDB rows are never queued. Malformed messages (envelope, payload, or a schema
+  major other than 1) are ACKed at once, counted and reported with at most one `MALFORMED_EVENT` alert per 60 s;
+  the alert is sent when its 60 s window ends, or on `stop()`. Messages are processed one at a time. `stop()` waits up to `shutdown_timeout` s for the message in progress; one that does not
   finish stays pending. The TimescaleDB rows are queued after `EXEC` and are lost if the process dies before the
   writer flushes them. One replica is the supported setup.
 - **TimescaleDB**: the writer is `nexus_common.persistence.batch_writer.BatchWriter`; each service passes table,
