@@ -9,13 +9,14 @@ These tests validate MarketEvent + payload types respect constraints:
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from nexus_common.schemas.enums import EventType
-from nexus_common.schemas.health_alert import AdapterHealth
+from nexus_common.schemas.enums import EventType, Severity
+from nexus_common.schemas.health_alert import AdapterHealth, HealthAlert
 from nexus_common.schemas.market_event import (
     Candle,
     MarketEvent,
@@ -314,6 +315,50 @@ class TestMarketEventProperties:
         assert restored.event_type == original.event_type
         assert restored.schema_version == original.schema_version
         assert restored.payload == original.payload
+
+
+# --- Timestamps are always UTC ---
+
+
+def _market_event(timestamp: datetime) -> MarketEvent:
+    return MarketEvent(
+        source="s", asset=None, timestamp=timestamp, event_type=EventType.TICK, payload={}
+    )
+
+
+def _health_alert(timestamp: datetime) -> HealthAlert:
+    return HealthAlert(
+        alert_type="DATA_GAP",
+        adapter_id="a",
+        severity=Severity.LOW,
+        timestamp=timestamp,
+        message="m",
+    )
+
+
+@pytest.mark.parametrize("make", [_market_event, _health_alert], ids=["event", "alert"])
+class TestTimestampsAreUtc:
+    @pytest.mark.parametrize(("offset_hours", "utc_hour"), [(2, 10), (-5, 17)])
+    def test_aware_timestamp_is_converted_to_utc(
+        self,
+        make: Callable[[datetime], MarketEvent | HealthAlert],
+        offset_hours: int,
+        utc_hour: int,
+    ) -> None:
+        local = datetime(2026, 1, 1, 12, 0, tzinfo=timezone(timedelta(hours=offset_hours)))
+
+        result = make(local)
+
+        assert result.timestamp == datetime(2026, 1, 1, utc_hour, 0, tzinfo=UTC)
+        assert result.timestamp.isoformat() == f"2026-01-01T{utc_hour}:00:00+00:00"
+        assert result.to_redis_fields()["timestamp"] == f"2026-01-01T{utc_hour}:00:00+00:00"
+
+    def test_naive_timestamp_still_taken_as_utc(
+        self, make: Callable[[datetime], MarketEvent | HealthAlert]
+    ) -> None:
+        result = make(datetime(2026, 1, 1, 12, 0))
+
+        assert result.timestamp.isoformat() == "2026-01-01T12:00:00+00:00"
 
 
 # --- Property Tests: NewsArticle ---

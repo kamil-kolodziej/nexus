@@ -22,9 +22,7 @@ class HealthAlert(BaseModel):
     @field_validator("timestamp")
     @classmethod
     def ensure_utc(cls, v: datetime) -> datetime:
-        if v.tzinfo is None:
-            return v.replace(tzinfo=UTC)
-        return v
+        return v.replace(tzinfo=UTC) if v.tzinfo is None else v.astimezone(UTC)
 
     def to_redis_fields(self) -> dict[str, str]:
         """Serialize to flat key-value map for Redis Stream XADD."""

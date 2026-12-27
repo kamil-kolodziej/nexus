@@ -73,7 +73,8 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
 ## Conventions and invariants
 
 - **`MarketEvent`** (`nexus_common.schemas`) is the envelope for everything on the wire: `source`,
-  `asset: str | None`, `timestamp` (naive values become UTC), `event_type: EventType`, `schema_version` (`X.Y.Z`),
+  `asset: str | None`, `timestamp` (naive values are taken as UTC, aware values are converted to UTC;
+  `HealthAlert.timestamp` likewise), `event_type: EventType`, `schema_version` (`X.Y.Z`),
   `payload: dict`. The envelope does **not** validate the payload: consumers call `event.validated_payload()` or
   `Model.model_validate(event.payload)`. Payload models enforce finite numbers (no `NaN` or `Infinity`); `Tick`
   ask ≥ bid > 0; `OrderBookUpdate` bids descending, asks ascending; `Candle` high/low bounds; `NewsArticle` http(s)
