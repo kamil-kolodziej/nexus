@@ -1,14 +1,19 @@
 """Unit tests for Redis publisher.
 
-Tests buffer behavior on disconnect, self-healing pipeline flush on
-recovery, MAXLEN configuration, and event ordering preservation.
+Tests buffer behavior on disconnect, the chunked drain on recovery, overflow
+accounting, shutdown, MAXLEN configuration, and event ordering preservation.
 """
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
+import asyncio
+from collections.abc import Awaitable, Callable
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import structlog
+from nexus_common.schemas.enums import Severity
+from nexus_common.schemas.health_alert import HealthAlert
 from nexus_ingestion.publishers.redis_publisher import RedisPublisher
 
 
@@ -35,6 +40,59 @@ def _always_failing_redis() -> MagicMock:
     redis.xadd = AsyncMock(side_effect=ConnectionError("Redis down"))
     redis.pipeline = MagicMock(return_value=pipe_mock)
     return redis
+
+
+class _FakeRedis:
+    """In-memory stream that can be switched off.
+
+    A pipeline sends all its commands in one `execute()`, which fails when Redis is down or when
+    its number is in `failing_executes` (counted from 1). `on_execute` runs while it is in flight.
+    """
+
+    def __init__(self) -> None:
+        self.up = False
+        self.entries: list[dict[str, str]] = []
+        self.chunk_sizes: list[int] = []  # commands of every execute(), failed ones included
+        self.failing_executes: set[int] = set()
+        self.on_execute: Callable[[], Awaitable[None]] | None = None
+
+    @property
+    def payloads(self) -> list[str]:
+        return [entry["payload"] for entry in self.entries]
+
+    async def xadd(self, stream: str, fields: dict[str, str], **kwargs: object) -> str:
+        if not self.up:
+            raise ConnectionError("Redis down")
+        self.entries.append(fields)
+        return f"{len(self.entries)}-0"
+
+    def pipeline(self, transaction: bool = True) -> _FakePipeline:
+        return _FakePipeline(self)
+
+
+class _FakePipeline:
+    def __init__(self, redis: _FakeRedis) -> None:
+        self._redis = redis
+        self._commands: list[dict[str, str]] = []
+
+    async def __aenter__(self) -> _FakePipeline:
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        self._commands = []
+
+    def xadd(self, stream: str, fields: dict[str, str], **kwargs: object) -> _FakePipeline:
+        self._commands.append(fields)
+        return self
+
+    async def execute(self) -> list[str]:
+        self._redis.chunk_sizes.append(len(self._commands))
+        number = len(self._redis.chunk_sizes)
+        if self._redis.on_execute:
+            await self._redis.on_execute()
+        if not self._redis.up or number in self._redis.failing_executes:
+            raise ConnectionError("Redis down")
+        return [await self._redis.xadd("", fields) for fields in self._commands]
 
 
 class TestPublish:
@@ -75,7 +133,7 @@ class TestBufferOnDisconnect:
     async def test_buffer_respects_max_size(self) -> None:
         pub = RedisPublisher(_always_failing_redis(), "test:stream", buffer_max=3)
 
-        # Publish 5, only last 3 kept (deque maxlen)
+        # Publish 5, only last 3 kept
         for i in range(5):
             await pub.publish(_fields(i))
         assert pub.buffer_size == 3
@@ -88,9 +146,65 @@ class TestBufferOnDisconnect:
         await pub.publish(_fields(1))
         assert pub.buffer_size == 2
 
+    @pytest.mark.asyncio
+    async def test_no_pipeline_per_event_while_down(self) -> None:
+        redis = _always_failing_redis()
+        pub = RedisPublisher(redis, "test:stream", buffer_max=10_000)
+        await pub.publish(_fields(0))
+
+        for i in range(1, 1001):
+            assert await pub.publish(_fields(i)) is None
+
+        assert redis.pipeline.call_count == 0
+        assert redis.xadd.await_count == 1  # only the publish that found Redis down
+        assert pub.buffer_size == 1001
+
+    @pytest.mark.asyncio
+    async def test_overflow_logged_and_counted(self) -> None:
+        redis = _FakeRedis()
+        pub = RedisPublisher(redis, "test:stream", buffer_max=3)
+
+        with structlog.testing.capture_logs() as logs:
+            for i in range(4):
+                await pub.publish(_fields(i))
+
+        assert pub.dropped_total == 1
+        overflow = [e for e in logs if e["event"] == "redis_buffer_overflow"]
+        assert [(e["log_level"], e["dropped"]) for e in overflow] == [("warning", 1)]
+        redis.up = True
+        await pub.flush()
+        assert redis.payloads == ['{"bid": 101}', '{"bid": 102}', '{"bid": 103}']
+
+    @pytest.mark.asyncio
+    async def test_overflow_log_not_per_event(self) -> None:
+        redis = _FakeRedis()
+        pub = RedisPublisher(redis, "test:stream", buffer_max=10)
+
+        with (
+            structlog.testing.capture_logs() as logs,
+            patch("nexus_ingestion.publishers.redis_publisher.time") as clock,
+        ):
+            clock.monotonic.return_value = 1000.0
+            for i in range(110):  # 100 drops: the first one is logged
+                await pub.publish(_fields(i))
+            clock.monotonic.return_value = 1059.0
+            await pub.publish(_fields())
+            clock.monotonic.return_value = 1060.0
+            await pub.publish(_fields())  # 101 drops since the last line
+
+            redis.up = True
+            await pub.flush()
+            redis.up = False
+            for i in range(11):  # a new episode is logged at once
+                await pub.publish(_fields(i))
+
+        overflow = [e["dropped"] for e in logs if e["event"] == "redis_buffer_overflow"]
+        assert overflow == [1, 101, 1]
+        assert pub.dropped_total == 103
+
 
 class TestSelfHealingRecovery:
-    """publish() drains the buffer in FIFO order on the next successful call."""
+    """flush() drains the buffer in FIFO order once Redis is back."""
 
     @staticmethod
     def _build_pipe_mock(execute_side_effect: list[object]) -> MagicMock:
@@ -102,11 +216,8 @@ class TestSelfHealingRecovery:
         return pipe_mock
 
     @pytest.mark.asyncio
-    async def test_next_successful_publish_drains_backlog(self) -> None:
-        # publish 0: single xadd path fails -> buffer=[0]
-        # publish 1: drain path fails -> buffer=[0, 1]
-        # publish 2: drain path succeeds -> buffer=[]
-        pipe_mock = self._build_pipe_mock([ConnectionError("still down"), ["10-0", "20-0", "30-0"]])
+    async def test_flush_drains_backlog_after_recovery(self) -> None:
+        pipe_mock = self._build_pipe_mock([ConnectionError("still down"), ["10-0", "20-0"]])
         redis = MagicMock()
         redis.xadd = AsyncMock(side_effect=ConnectionError("down"))
         redis.pipeline = MagicMock(return_value=pipe_mock)
@@ -115,12 +226,12 @@ class TestSelfHealingRecovery:
 
         assert await pub.publish(_fields(0)) is None
         assert await pub.publish(_fields(1)) is None
+        assert await pub.flush() == 2
         assert pub.buffer_size == 2
         assert pub.connected is False
 
-        entry_id = await pub.publish(_fields(2))
+        assert await pub.flush() == 0
 
-        assert entry_id == "30-0"
         assert pub.buffer_size == 0
         assert pub.connected is True
 
@@ -135,50 +246,117 @@ class TestSelfHealingRecovery:
 
         pub = RedisPublisher(redis, "test:stream", buffer_max=100)
 
-        await pub.publish(_fields(0))
-        await pub.publish(_fields(1))
-        result = await pub.publish(_fields(2))
+        for i in range(3):
+            await pub.publish(_fields(i))
+        await pub.flush()
+        result = await pub.flush()
 
-        assert result is None
+        assert result == 3
         assert pub.buffer_size == 3
         assert pub.connected is False
 
     @pytest.mark.asyncio
     async def test_drain_preserves_fifo_order(self) -> None:
-        captured: list[dict[str, str]] = []
-
-        # 4 drain attempts fail (after the first single-xadd failure on
-        # publish 0). The 5th drain succeeds with all 5 events pipelined.
-        pipe_mock = MagicMock()
-        pipe_mock.__aenter__ = AsyncMock(return_value=pipe_mock)
-        pipe_mock.__aexit__ = AsyncMock(return_value=False)
-        pipe_mock.execute = AsyncMock(
-            side_effect=[
-                ConnectionError("down"),
-                ConnectionError("down"),
-                ConnectionError("down"),
-                ["1-0", "2-0", "3-0", "4-0", "5-0"],
-            ]
-        )
-
-        def capture(stream: str, fields: dict[str, str], **kwargs: object) -> MagicMock:
-            captured.append(fields)
-            return pipe_mock
-
-        pipe_mock.xadd = MagicMock(side_effect=capture)
-
-        redis = MagicMock()
-        redis.xadd = AsyncMock(side_effect=ConnectionError("down"))
-        redis.pipeline = MagicMock(return_value=pipe_mock)
-
+        redis = _FakeRedis()
         pub = RedisPublisher(redis, "test:stream", buffer_max=100)
         for i in range(5):
             await pub.publish(_fields(i))
+        await pub.flush()  # still down
 
-        final_drain_payloads = [c["payload"] for c in captured[-5:]]
-        assert final_drain_payloads == [f'{{"bid": {100 + i}}}' for i in range(5)]
+        redis.up = True
+        await pub.flush()
+
+        assert redis.payloads == [f'{{"bid": {100 + i}}}' for i in range(5)]
         assert pub.buffer_size == 0
         assert pub.connected is True
+
+    @pytest.mark.asyncio
+    async def test_chunked_drain_resumes_after_partial_failure(self) -> None:
+        redis = _FakeRedis()
+        pub = RedisPublisher(redis, "test:stream", drain_chunk=2)
+        for i in range(5):
+            await pub.publish(_fields(i))
+        redis.up = True
+        redis.failing_executes = {2}
+
+        assert await pub.flush() == 3
+        assert redis.payloads == ['{"bid": 100}', '{"bid": 101}']
+        assert pub.buffer_size == 3
+        assert pub.connected is False
+
+        assert await pub.flush() == 0
+        assert redis.payloads == [f'{{"bid": {100 + i}}}' for i in range(5)]
+        assert redis.chunk_sizes == [2, 2, 2, 1]
+        assert pub.connected is True
+
+    @pytest.mark.asyncio
+    async def test_event_published_during_flush_stays_behind_backlog(self) -> None:
+        redis = _FakeRedis()
+        pub = RedisPublisher(redis, "test:stream", drain_chunk=2)
+        for i in range(3):
+            await pub.publish(_fields(i))
+        redis.up = True
+
+        async def publish_one_more() -> None:
+            redis.on_execute = None
+            async with asyncio.timeout(1):  # publish must not wait for the running flush
+                assert await pub.publish(_fields(3)) is None
+
+        redis.on_execute = publish_one_more
+
+        assert await pub.flush() == 0
+        assert redis.payloads == [f'{{"bid": {100 + i}}}' for i in range(4)]
+
+    @pytest.mark.asyncio
+    async def test_background_task_drains_without_new_event(self) -> None:
+        redis = _FakeRedis()
+        pub = RedisPublisher(redis, "test:stream", flush_interval=0.05)
+        await pub.start()
+        try:
+            await pub.publish(_fields(0))
+            await pub.publish(_fields(1))
+            await asyncio.sleep(0.12)  # attempts while Redis is still down
+            assert pub.buffer_size == 2
+
+            redis.up = True
+            async with asyncio.timeout(1):
+                while pub.buffer_size:
+                    await asyncio.sleep(0.01)
+        finally:
+            await pub.stop()
+
+        assert redis.payloads == ['{"bid": 100}', '{"bid": 101}']
+        assert pub.connected is True
+
+    @pytest.mark.parametrize(
+        ("chunk_fails", "expected", "dropped"),
+        [
+            (False, [0, 1, 2, 3, 4], 0),  # the evicted event was in the chunk that Redis accepted
+            (True, [1, 2, 3, 4], 1),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_overflow_during_flush_loses_only_counted_events(
+        self, chunk_fails: bool, expected: list[int], dropped: int
+    ) -> None:
+        redis = _FakeRedis()
+        pub = RedisPublisher(redis, "test:stream", buffer_max=4, drain_chunk=2)
+        for i in range(4):
+            await pub.publish(_fields(i))
+        redis.up = True
+        redis.failing_executes = {1} if chunk_fails else set()
+
+        async def publish_one_more() -> None:
+            redis.on_execute = None
+            await pub.publish(_fields(4))
+
+        redis.on_execute = publish_one_more
+
+        await pub.flush()
+        await pub.flush()
+
+        assert redis.payloads == [f'{{"bid": {100 + i}}}' for i in expected]
+        assert pub.dropped_total == dropped
 
     @pytest.mark.asyncio
     async def test_empty_buffer_takes_single_xadd_path(self) -> None:
@@ -205,3 +383,144 @@ class TestEventOrdering:
         # Check FIFO order
         for i in range(5):
             assert pub._buffer[i]["payload"] == f'{{"bid": {100 + i}}}'
+
+
+class TestAlerts:
+    @pytest.mark.asyncio
+    async def test_overflow_alert_sent_once_after_recovery(self) -> None:
+        redis = _FakeRedis()
+        alerts = AsyncMock()
+        pub = RedisPublisher(redis, "test:stream", buffer_max=2, health_callback=alerts)
+        for i in range(5):
+            await pub.publish(_fields(i))
+        await pub.flush()
+        alerts.assert_not_awaited()  # Redis is still down
+
+        redis.up = True
+        await pub.flush()
+        await pub.flush()
+
+        alerts.assert_awaited_once()
+        alert = alerts.await_args.args[0]
+        assert alert.alert_type == "REDIS_BUFFER_OVERFLOW"
+        assert alert.adapter_id == "redis-publisher:test:stream"
+        assert alert.severity == Severity.HIGH
+        assert alert.message == (
+            "3 events were dropped while Redis was unreachable (buffer limit 2)"
+        )
+
+        redis.up = False  # the next outage is counted from zero
+        for i in range(3):
+            await pub.publish(_fields(i))
+        redis.up = True
+        await pub.flush()
+        assert alerts.await_args.args[0].message.startswith("1 events were dropped")
+
+    @pytest.mark.asyncio
+    async def test_no_alert_without_overflow(self) -> None:
+        redis = _FakeRedis()
+        alerts = AsyncMock()
+        pub = RedisPublisher(redis, "test:stream", buffer_max=2, health_callback=alerts)
+        for i in range(2):
+            await pub.publish(_fields(i))
+        redis.up = True
+
+        await pub.flush()
+
+        assert pub.buffer_size == 0
+        alerts.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_failing_or_sync_callback_does_not_break_flush(self) -> None:
+        redis = _FakeRedis()
+        alerts = MagicMock(side_effect=RuntimeError("boom"))
+        pub = RedisPublisher(redis, "test:stream", buffer_max=1, health_callback=alerts)
+        for i in range(2):
+            await pub.publish(_fields(i))
+        redis.up = True
+
+        assert await pub.flush() == 0
+
+        alerts.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_publish_does_not_wait_for_the_alert(self) -> None:
+        redis = _FakeRedis()
+        never_set = asyncio.Event()
+
+        async def hang(_alert: HealthAlert) -> None:
+            await never_set.wait()
+
+        alerts = AsyncMock(side_effect=hang)
+        pub = RedisPublisher(redis, "test:stream", buffer_max=1, health_callback=alerts)
+        for i in range(2):
+            await pub.publish(_fields(i))
+        redis.up = True
+
+        flush = asyncio.create_task(pub.flush())
+        try:
+            async with asyncio.timeout(1):
+                while not alerts.called:
+                    await asyncio.sleep(0)
+                assert await pub.publish(_fields(2)) is not None
+        finally:
+            flush.cancel()
+            await asyncio.gather(flush, return_exceptions=True)
+
+
+class TestStop:
+    @pytest.mark.asyncio
+    async def test_stop_drains_once_within_timeout(self) -> None:
+        redis = _FakeRedis()
+        pub = RedisPublisher(redis, "test:stream", flush_interval=60.0)
+        await pub.start()
+        for i in range(3):
+            await pub.publish(_fields(i))
+        redis.up = True
+
+        with structlog.testing.capture_logs() as logs:
+            await pub.stop()
+
+        assert redis.payloads == [f'{{"bid": {100 + i}}}' for i in range(3)]
+        assert redis.chunk_sizes == [3]
+        assert "redis_buffer_discarded_on_stop" not in [e["event"] for e in logs]
+
+    @pytest.mark.asyncio
+    async def test_stop_logs_discarded_count(self) -> None:
+        redis = _FakeRedis()
+        never_set = asyncio.Event()
+
+        async def hang() -> None:
+            await never_set.wait()
+
+        redis.on_execute = hang
+        pub = RedisPublisher(redis, "test:stream", flush_interval=60.0, stop_timeout=0.05)
+        await pub.start()
+        for i in range(3):
+            await pub.publish(_fields(i))
+
+        with structlog.testing.capture_logs() as logs:
+            async with asyncio.timeout(1):
+                await pub.stop()
+
+        assert redis.chunk_sizes == [3]  # one attempt
+        discarded = [e for e in logs if e["event"] == "redis_buffer_discarded_on_stop"]
+        assert [(e["log_level"], e["count"], e["stream"]) for e in discarded] == [
+            ("error", 3, "test:stream")
+        ]
+
+    @pytest.mark.parametrize("started", [True, False])
+    @pytest.mark.asyncio
+    async def test_stop_never_raises(self, started: bool) -> None:
+        redis = _always_failing_redis()
+        redis.pipeline.side_effect = RuntimeError("client is closed")
+        pub = RedisPublisher(redis, "test:stream", flush_interval=0.01)
+        if started:
+            await pub.start()
+        await pub.publish(_fields())
+        await asyncio.sleep(0.03)
+
+        await pub.stop()
+        await pub.stop()
+
+        assert pub.buffer_size == 1

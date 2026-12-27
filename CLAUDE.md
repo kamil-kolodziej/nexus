@@ -108,8 +108,11 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   The count of a failed stream is cleared only by its next update, so a stream that failed on a rarely traded asset
   keeps the adapter unhealthy until data arrives.
 - **Redis**: Streams only (`XADD` with approximate `MAXLEN`); no Pub/Sub, no key/value state. Ingestion's
-  `RedisPublisher` buffers in a bounded deque on failure (oldest dropped) and drains it in order via a pipeline on the
-  next successful publish. `HealthPublisher` never buffers.
+  `RedisPublisher` buffers in a bounded deque on failure. While a backlog exists, `publish` only appends to it; a
+  background task drains it in order, in pipelines of at most 500 commands, every 5 s and once more (at most 5 s) on
+  stop. Overflow drops the oldest events; it is logged and counted (`dropped_total`), and one `REDIS_BUFFER_OVERFLOW`
+  alert is sent after recovery. Delivery is at-least-once: a chunk whose reply was lost is sent again. Events still
+  buffered after the last attempt are lost (`redis_buffer_discarded_on_stop`). `HealthPublisher` never buffers.
   `create_redis_client` always sets explicit socket timeouts (the redis-py default differs between 7 and 8) and uses the
   asyncio `Retry` class, so a command may be retried after the server executed it: publishes are at-least-once and a
   timed-out or retried `XADD` may leave a duplicate entry. Ingestion uses a 5 s timeout and one retry. Sentiment uses no

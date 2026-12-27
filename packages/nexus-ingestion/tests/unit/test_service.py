@@ -437,6 +437,31 @@ class TestEnqueueFullEmitsHealthAlert:
         assert health_pub.publish.call_args[0][0].alert_type == "PERSISTENCE_ERROR"
 
 
+class TestPublisherLifecycle:
+    async def test_stop_stops_publishers_before_closing_redis(self) -> None:
+        service = IngestionService(_make_config())
+        calls: list[str] = []
+        adapter = _make_adapter()
+        adapter.stop.side_effect = lambda: calls.append("adapter")
+        service.register_adapter(adapter)
+        redis = AsyncMock()
+        redis.aclose.side_effect = lambda: calls.append("redis")
+        market_pub = AsyncMock()
+        market_pub.stop.side_effect = lambda: calls.append("market")
+        news_pub = AsyncMock()
+        news_pub.stop.side_effect = lambda: calls.append("news")
+        service.set_publishers(redis, market_pub, AsyncMock(), news_pub)
+
+        await service.start()
+        market_pub.start.assert_awaited_once()
+        news_pub.start.assert_awaited_once()
+        await service.stop()
+
+        assert calls[0] == "adapter"
+        assert sorted(calls[1:3]) == ["market", "news"]
+        assert calls[3:] == ["redis"]
+
+
 class TestRestartTaskCancelledOnStop:
     async def test_in_flight_restart_task_cancelled_by_stop(self) -> None:
         """stop() must cancel a restart task tracked in _restart_tasks."""

@@ -209,6 +209,9 @@ class IngestionService:
             await self._gap_detector.start()
         if self._health_endpoint:
             await self._health_endpoint.start()
+        for publisher in (self._market_publisher, self._news_publisher):
+            if publisher:
+                await publisher.start()
 
         # Start adapters
         for adapter_id, adapter in self._adapters.items():
@@ -359,6 +362,9 @@ class IngestionService:
             await self._health_endpoint.stop()
         if self._gap_detector:
             await self._gap_detector.stop()
+        # Before the writer: this wait is bounded, the retries of the last batch take longer.
+        publishers = [p for p in (self._market_publisher, self._news_publisher) if p]
+        await asyncio.gather(*(p.stop() for p in publishers), return_exceptions=True)
         if self._timescale_writer:
             await self._timescale_writer.stop()
         if self._redis:

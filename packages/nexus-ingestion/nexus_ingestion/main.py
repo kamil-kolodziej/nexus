@@ -45,12 +45,14 @@ async def run() -> None:
         config.market_events_stream,
         maxlen=config.market_events_maxlen,
         buffer_max=config.redis_buffer_max,
+        health_callback=service.handle_health_alert,
     )
     news_publisher = RedisPublisher(
         redis,
         config.news_events_stream,
         maxlen=config.news_events_maxlen,
         buffer_max=config.redis_buffer_max,
+        health_callback=service.handle_health_alert,
     )
     health_publisher = HealthPublisher(
         redis,
