@@ -37,6 +37,8 @@ health_port = 8080
 # 1m candle streams allow 3x and trade streams 5x this value (the factors are fixed).
 gap_threshold = 60
 timestamp_tolerance = 60
+# Malformed events per minute and adapter above which a MALFORMED_SPIKE alert is sent
+# (stale events are counted separately and do not count).
 malformed_rate_threshold = 2
 # log_env = "production"  # "development" → human-readable console; "production" → JSON (default)
 # Override via env var: NEXUS_LOG_ENV=development

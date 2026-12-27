@@ -7,8 +7,11 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from nexus_common.schemas.enums import EventType
+from nexus_common.schemas.health_alert import HealthAlert
 from nexus_common.schemas.market_event import MarketEvent
+from nexus_ingestion.adapters.exchange_adapter import ExchangeAdapter
 from nexus_ingestion.config import IngestionConfig
+from nexus_ingestion.monitoring.gap_detector import GapDetector
 from nexus_ingestion.service import IngestionService
 
 
@@ -507,3 +510,17 @@ class TestRestartTaskExceptionLogged:
         with patch("nexus_ingestion.service.logger") as mock_logger:
             service._on_restart_done("test:exchange", mock_task)
             mock_logger.error.assert_not_called()
+
+
+async def test_adapter_malformed_reaches_gap_detector() -> None:
+    alerts: list[HealthAlert] = []
+    detector = GapDetector(malformed_rate_threshold=2, health_callback=alerts.append)
+    adapter = ExchangeAdapter("binance", malformed_callback=detector.record_malformed)
+
+    for _ in range(3):
+        adapter._normalize_tick("BTC/USDT", {"bid": None, "ask": None, "last": 1.0})
+    await detector._check_malformed_rates()
+
+    assert [(a.alert_type, a.adapter_id) for a in alerts] == [
+        ("MALFORMED_SPIKE", "binance:exchange")
+    ]

@@ -82,7 +82,9 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
 - **Wire format**: `to_redis_fields()` / `from_redis_fields()` give a flat `str` map (`asset=None` ↔ `""`, payload
   as JSON). Syrupy snapshots in `tests/contract/__snapshots__/` pin it; a snapshot diff is a breaking change.
 - **Adapters** subclass `BaseAdapter` (`connect / subscribe / run / stop`) and reach the rest of the service only
-  through the injected `event_callback` and `health_callback`. Emit with `await self._emit_event(event)` (validates the
+  through the injected `event_callback`, `health_callback` and `malformed_callback`. Report dropped events through
+  `record_malformed(reason)` / `record_stale()`; the `malformed_callback` reaches the `GapDetector`, which sends one
+  `MALFORMED_SPIKE` per spike. Each drop reason is logged at WARNING at most once a minute. Emit with `await self._emit_event(event)` (validates the
   payload against its model (an invalid event is counted as malformed and dropped), counts the event, accepts sync or
   async callbacks). Adapters never import publishers or writers; `main.py` wires everything (and registers no exchange
   adapter when `subscribed_assets` is empty).
@@ -164,7 +166,8 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   downloads `ProsusAI/finbert` from Hugging Face. Unit tests mock the pipeline; some skip depending on whether
   `transformers` is installed.
 - The sentiment consumer group is created at `$`: news published before the group first exists is never scored.
-- `ExchangeAdapter` drops as malformed any event whose timestamp is more than `timestamp_tolerance` s from now.
+- `ExchangeAdapter` drops any event whose timestamp is more than `timestamp_tolerance` s from now. Such events are
+  counted as stale, not malformed, and logged at WARNING (rate-limited).
   Candles get an extra 60 s into the past, because their timestamp is the start of the interval.
 - `init.sql` runs only on an empty TimescaleDB volume. Integration tests create their schema inline; change both.
 - Both services share the `NEXUS_` prefix and field names (`health_port`, `redis_url`, `batch_size`, `log_env`, ...);

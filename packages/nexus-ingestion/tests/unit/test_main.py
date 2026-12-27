@@ -62,3 +62,33 @@ async def test_run_registers_exchange_adapter_only_with_assets(
     assert registered == expected_adapters
     disabled = [c for c in logger.info.call_args_list if c.args[0] == "exchange_adapter_disabled"]
     assert len(disabled) == (0 if "binance:exchange" in expected_adapters else 1)
+
+
+async def test_run_wires_every_adapter_to_the_malformed_rate_check(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NEXUS_CONFIG_FILE", raising=False)
+    monkeypatch.setenv("NEXUS_SUBSCRIBED_ASSETS", '["BTC/USDT"]')
+    monkeypatch.setenv("NEXUS_NEWS_SOURCES", '[{"name": "feed", "url": "https://example.com/rss"}]')
+    from nexus_ingestion import main
+
+    wired: list[str] = []
+
+    async def start(service: main.IngestionService) -> None:
+        for adapter in service._adapters.values():
+            adapter.record_malformed("invalid_price")
+        raise _StopAtStart
+
+    def record_malformed(detector: object, adapter_id: str, reason: str) -> None:
+        wired.append(adapter_id)
+
+    with (
+        patch.object(main, "create_redis_client", AsyncMock()),
+        patch.object(main.IngestionService, "start", start),
+        patch.object(main.GapDetector, "record_malformed", record_malformed),
+        pytest.raises(_StopAtStart),
+    ):
+        await main.run()
+
+    assert wired == ["binance:exchange", "feed:news"]

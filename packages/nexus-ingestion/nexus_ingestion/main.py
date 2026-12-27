@@ -97,6 +97,7 @@ async def run() -> None:
             timestamp_tolerance=config.timestamp_tolerance,
             event_callback=service.handle_event,
             health_callback=service.handle_health_alert,
+            malformed_callback=gap_detector.record_malformed,
         )
         service.register_adapter(exchange_adapter)
         for asset, event_type in exchange_adapter.expected_streams():
@@ -113,6 +114,7 @@ async def run() -> None:
             poll_interval=config.news_poll_interval,
             event_callback=service.handle_event,
             health_callback=service.handle_health_alert,
+            malformed_callback=gap_detector.record_malformed,
         )
         service.register_adapter(news_adapter)
 
