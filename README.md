@@ -41,8 +41,9 @@ Engineering highlights:
 - **Isolated adapters.** Each data source runs as its own task. A crashed adapter is restarted with exponential
   backoff and does not stop the others.
 - **Pinned wire format.** Events are flat string maps in Redis. Snapshot tests (syrupy) fail on any change of the format.
-- **Tests at several levels.** Unit tests, property-based tests (Hypothesis), contract tests, and integration tests
-  against real Redis and TimescaleDB started by testcontainers. CI requires 85 % coverage.
+- **Tests at several levels.** Unit tests, property-based tests (Hypothesis), contract tests, integration and pipeline
+  tests against real Redis and TimescaleDB started by testcontainers, and a smoke test that builds the images, starts
+  the Compose stack and follows an article from a local RSS feed to the database. CI requires 85 % coverage.
 - **Static checks.** ruff, mypy in strict mode, bandit and detect-secrets run in pre-commit and in CI. CodeQL runs on
   every pull request and weekly.
 - **Supply chain.** Dependencies are locked in `uv.lock` and the lock is audited with `pip-audit` in CI. Both images
@@ -105,6 +106,8 @@ uv run pytest packages/nexus-common/tests packages/nexus-ingestion/tests/unit pa
 uv run pytest packages/nexus-ingestion/tests/contract packages/nexus-sentiment/tests/contract --snapshot-warn-unused
 # integration and pipeline tests: need a Docker daemon, start their own containers, not the compose stack
 uv run pytest packages/nexus-ingestion/tests/integration packages/nexus-sentiment/tests/integration tests/pipeline
+# smoke test: needs Docker with Compose 2.24 or newer; builds the images and starts the whole stack
+uv run pytest tests/smoke
 
 # dependency audit, as in CI
 uv export --locked --all-packages --all-extras --all-groups --no-emit-workspace --output-file requirements.lock.txt

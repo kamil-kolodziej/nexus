@@ -41,18 +41,21 @@ uv sync --all-packages --extra dev --extra finbert     # optional: transformers 
 uv run pre-commit install                              # once per clone
 uv run pre-commit run --all-files                      # ruff, ruff-format, mypy, bandit, detect-secrets
 
-uv run pytest                                          # all testpaths, including integration
+uv run pytest                                          # all testpaths, including integration; not tests/smoke
 uv run pytest packages/nexus-common/tests packages/nexus-ingestion/tests/unit packages/nexus-sentiment/tests/unit   # no Docker
 uv run pytest tests/pipeline packages/nexus-ingestion/tests/integration packages/nexus-sentiment/tests/integration   # Docker daemon
+uv run pytest tests/smoke                              # builds and starts the whole Compose stack, needs Docker
 uv run pytest packages/nexus-ingestion/tests/contract packages/nexus-sentiment/tests/contract --snapshot-update      # intended format change
 uv run pytest "packages/nexus-ingestion/tests/unit/test_exchange_adapter.py::TestTickNormalization::test_valid_ticker_produces_tick_event"
 uv lock                                                # after any dependency change; CI runs `uv lock --check`
 ```
 
 CI (`.github/workflows/ci.yml`) installs with `uv sync --locked`: `uv lock --check` and pre-commit, unit tests with
-`--cov` (fails under 85 %), contract tests with `--snapshot-warn-unused`, integration and pipeline tests, `pip-audit` on the
-exported lock (all packages, extras and groups, including `[finbert]`), Trivy scan of both images. CodeQL has its own
-workflow.
+`--cov` (fails under 85 %), contract tests with `--snapshot-warn-unused`, integration and pipeline tests, the smoke
+test (its own job), `pip-audit` on the exported lock (all packages, extras and groups, including `[finbert]`), Trivy
+scan of both images. CodeQL has its own workflow. CI runs for `main` and pull requests to it, so run the smoke test
+locally before merging a change to a Dockerfile, a Compose file, configuration loading, `main.py`, `init.sql` or
+stream names.
 
 ```bash
 cp config.example.toml config.toml                     # read by both services; NEXUS_CONFIG_FILE overrides the path
@@ -165,6 +168,10 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   `pyproject.toml` only: a `[tool.pytest.ini_options]` table in a package would hide the root `conftest.py`.
   Wiring tests (`unit/test_main.py`) replace `configure_logging`: the real one caches loggers, and
   `structlog.testing.capture_logs()` then sees nothing in later tests. Ruff relaxes `S`, `B`, `ASYNC` in tests.
+- **Pipeline and smoke tests**: `tests/pipeline` runs the services in one process and covers every change to the data
+  path. `tests/smoke` runs the real images with `docker-compose.yml` and stays one scenario; details and edge cases
+  belong in the other tests. A change to data passed between services extends `tests/pipeline`. A new service is added
+  to `tests/pipeline` (its output is asserted) and to `tests/smoke` (its container, its `/health` and one output).
 
 ## Pitfalls
 
@@ -179,6 +186,7 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   counted as stale, not malformed, and logged at WARNING (rate-limited).
   Candles get an extra 60 s into the past, because their timestamp is the start of the interval.
 - `init.sql` runs only on an empty TimescaleDB volume. Integration tests run `docker/timescaledb/init.sql`.
+- The smoke test has its own `tests/smoke/config.toml`; a new required setting must be added there too.
 - Both services share the `NEXUS_` prefix and field names (`health_port`, `redis_url`, `batch_size`, `log_env`, ...);
   an exported variable affects both when run from one shell.
 - `HealthEndpoint.start()` raises `OSError` when the health port is busy, so the service fails at startup.
