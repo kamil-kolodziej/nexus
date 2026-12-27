@@ -15,19 +15,18 @@ from unittest.mock import AsyncMock, MagicMock
 
 import asyncpg
 import pytest
+from nexus_common.health_publisher import HealthPublisher
 from nexus_common.redis_client import create_redis_client
 from nexus_common.schemas.market_event import MarketEvent
 from nexus_ingestion.adapters.news_adapter import NewsAdapter
 from nexus_ingestion.config import IngestionConfig
 from nexus_ingestion.persistence.timescale_writer import TimescaleWriter as IngestionWriter
-from nexus_ingestion.publishers.health_publisher import HealthPublisher as IngestionHealthPublisher
 from nexus_ingestion.publishers.redis_publisher import RedisPublisher
 from nexus_ingestion.service import IngestionService
 from nexus_sentiment.config import SentimentConfig
 from nexus_sentiment.extraction.asset_extractor import AssetExtractor
 from nexus_sentiment.persistence.timescale_writer import TimescaleWriter as SentimentWriter
 from nexus_sentiment.processors.vader_processor import VaderProcessor
-from nexus_sentiment.publishers.health_publisher import HealthPublisher as SentimentHealthPublisher
 from nexus_sentiment.publishers.score_publisher import ScorePublisher
 from nexus_sentiment.service import SentimentService
 
@@ -102,7 +101,7 @@ async def test_rss_article_becomes_score_and_rows(redis_url: str, schema_dsn: st
     )
     processor = VaderProcessor()
     await processor.load()
-    health_publisher = SentimentHealthPublisher(redis, config.health_stream)
+    health_publisher = HealthPublisher(redis, config.health_stream)
     sentiment = SentimentService(
         config=config,
         redis=redis,
@@ -122,7 +121,7 @@ async def test_rss_article_becomes_score_and_rows(redis_url: str, schema_dsn: st
     ingestion.set_publishers(
         ingestion_redis,
         RedisPublisher(ingestion_redis, ingestion_config.market_events_stream),
-        IngestionHealthPublisher(ingestion_redis, ingestion_config.health_events_stream),
+        HealthPublisher(ingestion_redis, ingestion_config.health_events_stream),
         RedisPublisher(ingestion_redis, ingestion_config.news_events_stream),
     )
     ingestion.set_timescale_writer(
