@@ -217,7 +217,7 @@ class _Infrastructure:
 
 
 async def _run_until_healthy_then_shut_down(
-    monkeypatch: pytest.MonkeyPatch, health_port: int
+    monkeypatch: pytest.MonkeyPatch, infra: _Infrastructure
 ) -> httpx.Response:
     """Run the entry point, read `/health`, call the signal handlers and wait for the end."""
     handlers: dict[int, tuple[Callable[..., Any], tuple[Any, ...]]] = {}
@@ -234,10 +234,12 @@ async def _run_until_healthy_then_shut_down(
                     task.result()
                     pytest.fail("run() returned without a shutdown signal")
                 try:
-                    response = await client.get(f"http://127.0.0.1:{health_port}/health")
+                    response = await client.get(f"http://127.0.0.1:{infra.health_port}/health")
                     break
                 except httpx.ConnectError:
                     await asyncio.sleep(0.05)
+            while len(infra.redis.added) < 3:  # tick, article, alert
+                await asyncio.sleep(0.01)
         assert set(handlers) == {signal.SIGTERM, signal.SIGINT}
         for callback, args in handlers.values():
             callback(*args)
@@ -252,7 +254,7 @@ async def test_run_wires_and_shuts_down(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setenv("NEXUS_TIMESCALEDB_DSN", dsn)
     infra = _Infrastructure(monkeypatch)
 
-    response = await _run_until_healthy_then_shut_down(monkeypatch, infra.health_port)
+    response = await _run_until_healthy_then_shut_down(monkeypatch, infra)
 
     assert response.status_code == 200
     body = response.json()
@@ -272,7 +274,7 @@ async def test_run_uses_configured_stream_names(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("NEXUS_HEALTH_EVENTS_STREAM", "test:health")
     infra = _Infrastructure(monkeypatch)
 
-    await _run_until_healthy_then_shut_down(monkeypatch, infra.health_port)
+    await _run_until_healthy_then_shut_down(monkeypatch, infra)
 
     routed = [(s, f.get("event_type", f.get("alert_type"))) for s, f in infra.redis.added]
     assert sorted(routed) == [
