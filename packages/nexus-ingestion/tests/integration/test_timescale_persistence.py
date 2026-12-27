@@ -14,30 +14,6 @@ from nexus_common.schemas.enums import EventType
 from nexus_common.schemas.market_event import MarketEvent
 from nexus_ingestion.persistence.timescale_writer import TimescaleWriter
 
-try:
-    from testcontainers.postgres import PostgresContainer
-
-    HAS_TESTCONTAINERS = True
-except ImportError:
-    HAS_TESTCONTAINERS = False
-
-pytestmark = pytest.mark.skipif(not HAS_TESTCONTAINERS, reason="testcontainers not available")
-
-SCHEMA_SQL = """
-CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE;
-
-CREATE TABLE IF NOT EXISTS market_events (
-    time            TIMESTAMPTZ NOT NULL,
-    source          TEXT NOT NULL,
-    asset           TEXT,
-    event_type      TEXT NOT NULL,
-    payload         JSONB NOT NULL,
-    schema_version  TEXT NOT NULL DEFAULT '1.0.0'
-);
-
-SELECT create_hypertable('market_events', 'time', if_not_exists => TRUE);
-"""
-
 
 def _make_event(n: int = 0) -> MarketEvent:
     return MarketEvent(
@@ -50,38 +26,10 @@ def _make_event(n: int = 0) -> MarketEvent:
     )
 
 
-@pytest.fixture(scope="module")
-def timescaledb_container():
-    with PostgresContainer(
-        "timescale/timescaledb:latest-pg16",
-        username="nexus",
-        password="nexus_test",
-        dbname="nexus_test",
-    ) as container:
-        yield container
-
-
-@pytest.fixture
-def dsn(timescaledb_container) -> str:
-    return timescaledb_container.get_connection_url().replace("+psycopg2", "")
-
-
-@pytest.fixture
-async def setup_schema(dsn: str):
-    import asyncpg
-
-    conn = await asyncpg.connect(dsn)
-    try:
-        await conn.execute(SCHEMA_SQL)
-        await conn.execute("TRUNCATE market_events")
-    finally:
-        await conn.close()
-
-
 class TestTimescaleDBPersistence:
     @pytest.mark.asyncio
-    async def test_batch_write_persists_records(self, dsn: str, setup_schema) -> None:
-        writer = TimescaleWriter(dsn, batch_size=10, flush_interval=1.0)
+    async def test_batch_write_persists_records(self, schema_dsn: str) -> None:
+        writer = TimescaleWriter(schema_dsn, batch_size=10, flush_interval=1.0)
         await writer.start()
 
         for i in range(5):
@@ -94,7 +42,7 @@ class TestTimescaleDBPersistence:
         # Verify records
         import asyncpg
 
-        conn = await asyncpg.connect(dsn)
+        conn = await asyncpg.connect(schema_dsn)
         try:
             count = await conn.fetchval("SELECT COUNT(*) FROM market_events")
             assert count == 5
@@ -111,11 +59,11 @@ class TestTimescaleDBPersistence:
             await conn.close()
 
     @pytest.mark.asyncio
-    async def test_large_batch_triggers_flush(self, dsn: str, setup_schema) -> None:
+    async def test_large_batch_triggers_flush(self, schema_dsn: str) -> None:
         import asyncpg
 
-        writer = TimescaleWriter(dsn, batch_size=5, flush_interval=60.0)
-        conn = await asyncpg.connect(dsn)
+        writer = TimescaleWriter(schema_dsn, batch_size=5, flush_interval=60.0)
+        conn = await asyncpg.connect(schema_dsn)
         try:
             await writer.start()
             try:
