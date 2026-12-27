@@ -78,6 +78,23 @@ jobs:
       - name: Run integration tests
         run: uv run --no-sync pytest packages/nexus-ingestion/tests/integration packages/nexus-sentiment/tests/integration tests/pipeline -q
 
+  # Builds the images and starts the Compose stack with a local RSS feed. Separate job, so a
+  # packaging or wiring failure does not look like a code failure.
+  smoke-test:
+    name: Smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+          python-version: "3.12"
+      - name: Install packages
+        run: uv sync --locked --all-packages --extra dev --no-default-groups
+      - name: Run smoke test
+        run: uv run --no-sync pytest tests/smoke -q
+
   # Audits exactly the versions pinned in uv.lock (including transitives, the dev tooling and
   # the [finbert] extra, so torch/transformers — a large CVE surface — are not skipped).
   # Separate job so a vulnerability finding is clearly distinguishable from a test failure.
