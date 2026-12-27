@@ -112,6 +112,8 @@ class Candle(BaseModel):
 class NewsArticle(BaseModel):
     """A news article fetched from an RSS feed or news API."""
 
+    model_config = _FINITE
+
     headline: str = Field(min_length=1)
     body_summary: str = Field(max_length=1000)
     url: str = Field(min_length=1)
