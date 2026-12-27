@@ -103,8 +103,8 @@ uv run pre-commit run --all-files
 uv run pytest packages/nexus-common/tests packages/nexus-ingestion/tests/unit packages/nexus-sentiment/tests/unit --cov
 # contract tests (snapshots of the Redis wire format)
 uv run pytest packages/nexus-ingestion/tests/contract packages/nexus-sentiment/tests/contract --snapshot-warn-unused
-# integration tests: need a Docker daemon, start their own containers, not the compose stack
-uv run pytest packages/nexus-ingestion/tests/integration packages/nexus-sentiment/tests/integration
+# integration and pipeline tests: need a Docker daemon, start their own containers, not the compose stack
+uv run pytest packages/nexus-ingestion/tests/integration packages/nexus-sentiment/tests/integration tests/pipeline
 
 # dependency audit, as in CI
 uv export --locked --all-packages --all-extras --all-groups --no-emit-workspace --output-file requirements.lock.txt

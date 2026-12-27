@@ -50,7 +50,7 @@ uv lock                                                # after any dependency ch
 ```
 
 CI (`.github/workflows/ci.yml`) installs with `uv sync --locked`: `uv lock --check` and pre-commit, unit tests with
-`--cov` (fails under 85 %), contract tests with `--snapshot-warn-unused`, integration tests, `pip-audit` on the
+`--cov` (fails under 85 %), contract tests with `--snapshot-warn-unused`, integration and pipeline tests, `pip-audit` on the
 exported lock (all packages, extras and groups, including `[finbert]`), Trivy scan of both images. CodeQL has its own
 workflow.
 
