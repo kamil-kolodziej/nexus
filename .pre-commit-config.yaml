@@ -5,6 +5,8 @@ repos:
       - id: trailing-whitespace
       - id: end-of-file-fixer
       - id: check-yaml
+        # Compose tags (!reset, !override) are unknown to the parser.
+        exclude: ^tests/smoke/docker-compose\.smoke\.yml$
       - id: check-toml
       - id: check-merge-conflict
       - id: debug-statements

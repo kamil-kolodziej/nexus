@@ -20,7 +20,7 @@ testpaths = [
     "packages/nexus-common/tests",
     "packages/nexus-ingestion/tests",
     "packages/nexus-sentiment/tests",
-    "tests",
+    "tests/pipeline",  # not tests/smoke: it builds and starts the Compose stack
 ]
 # A coroutine that is never awaited fails the test: the second filter is what catches it.
 filterwarnings = [

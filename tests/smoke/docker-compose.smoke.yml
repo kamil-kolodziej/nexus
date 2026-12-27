@@ -1,0 +1,40 @@
+# Override for the smoke test: no published ports, no internet access, a local RSS feed.
+# It is the second `-f` file, so paths are relative to the repository root.
+# `!reset` and `!override` need Compose 2.24 or newer.
+services:
+  redis:
+    ports: !reset []
+    healthcheck: { interval: 2s }
+  timescaledb:
+    ports: !reset []
+    healthcheck: { interval: 2s, retries: 30 }
+  feed:
+    image: python:3.12-slim
+    command: ["python", "-m", "http.server", "8000", "--directory", "/feed"]
+    volumes:
+      - ./tests/smoke/feed:/feed:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/feed.xml')"]
+      interval: 2s
+      retries: 10
+  nexus-ingestion:
+    env_file: !reset []          # never pass the developer's .env (exchange keys) to the test
+    ports: !reset []
+    volumes: !override
+      - ./tests/smoke/config.toml:/app/config.toml:ro
+    healthcheck: { interval: 2s, retries: 15 }
+    depends_on:
+      feed: { condition: service_healthy }
+      # The consumer group only sees articles published after it exists.
+      nexus-sentiment: { condition: service_healthy }
+    restart: "no"                # a crash must fail the test, not be hidden by a restart
+  nexus-sentiment:
+    ports: !reset []
+    volumes: !override
+      - ./tests/smoke/config.toml:/app/config.toml:ro
+      - ./data:/app/data:ro
+    healthcheck: { interval: 2s, start_period: 0s, retries: 15 }
+    restart: "no"
+networks:
+  default:
+    internal: true               # no exchange, no real feeds: the result does not depend on the network

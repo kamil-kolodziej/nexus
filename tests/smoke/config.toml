@@ -1,0 +1,21 @@
+# Configuration of the smoke test. A new required setting must be added here too.
+[exchange]
+id = "binance"
+sandbox = true
+subscribed_assets = ["BTC/USDT"]
+
+[news]
+poll_interval = 2
+
+[[news.sources]]
+name = "smoke"
+type = "rss"
+url = "http://feed:8000/feed.xml"
+
+[timescaledb]
+flush_interval = 1.0
+
+[sentiment]
+processor_type = "vader"
+active_assets = ["BTC/USDT"]
+flush_interval = 1.0

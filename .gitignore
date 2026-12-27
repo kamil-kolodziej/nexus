@@ -221,3 +221,4 @@ requirements.lock.txt
 
 # Local config (may contain credentials)
 config.toml
+!tests/smoke/config.toml
