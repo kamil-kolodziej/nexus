@@ -43,7 +43,7 @@ uv run pre-commit run --all-files                      # ruff, ruff-format, mypy
 
 uv run pytest                                          # all testpaths, including integration
 uv run pytest packages/nexus-common/tests packages/nexus-ingestion/tests/unit packages/nexus-sentiment/tests/unit   # no Docker
-uv run pytest packages/nexus-ingestion/tests/integration packages/nexus-sentiment/tests/integration               # Docker daemon
+uv run pytest tests/pipeline packages/nexus-ingestion/tests/integration packages/nexus-sentiment/tests/integration   # Docker daemon
 uv run pytest packages/nexus-ingestion/tests/contract packages/nexus-sentiment/tests/contract --snapshot-update      # intended format change
 uv run pytest "packages/nexus-ingestion/tests/unit/test_exchange_adapter.py::TestTickNormalization::test_valid_ticker_produces_tick_event"
 uv lock                                                # after any dependency change; CI runs `uv lock --check`
@@ -159,8 +159,12 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   `source_name`, and for a failed fetch or parse the exception type and status, never its text (aiohttp quotes the URL
   in it). Mark deliberate dev credentials `# pragma: allowlist secret` (detect-secrets, `.secrets.baseline`).
 - **Tests** per package: `tests/unit/` (mocked), `tests/contract/` (syrupy), `tests/integration/` (testcontainers
-  starts its own containers; the compose stack is not needed). `asyncio_mode = "auto"` and
-  `--import-mode=importlib` are set in the root and package `pyproject.toml`. Ruff relaxes `S`, `B`, `ASYNC` in tests.
+  starts its own containers; the compose stack is not needed). `tests/pipeline/` in the repository root runs both
+  services together: RSS document → Redis → score → TimescaleDB. TimescaleDB tests take the `schema_dsn` fixture of
+  the root `conftest.py` (image of `docker-compose.yml`, schema of `init.sql`). pytest settings live in the root
+  `pyproject.toml` only: a `[tool.pytest.ini_options]` table in a package would hide the root `conftest.py`.
+  Wiring tests (`unit/test_main.py`) replace `configure_logging`: the real one caches loggers, and
+  `structlog.testing.capture_logs()` then sees nothing in later tests. Ruff relaxes `S`, `B`, `ASYNC` in tests.
 
 ## Pitfalls
 

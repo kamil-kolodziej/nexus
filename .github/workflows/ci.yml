@@ -76,7 +76,7 @@ jobs:
       - name: Install packages
         run: uv sync --locked --all-packages --extra dev --no-default-groups
       - name: Run integration tests
-        run: uv run --no-sync pytest packages/nexus-ingestion/tests/integration packages/nexus-sentiment/tests/integration -q
+        run: uv run --no-sync pytest packages/nexus-ingestion/tests/integration packages/nexus-sentiment/tests/integration tests/pipeline -q
 
   # Audits exactly the versions pinned in uv.lock (including transitives, the dev tooling and
   # the [finbert] extra, so torch/transformers — a large CVE surface — are not skipped).

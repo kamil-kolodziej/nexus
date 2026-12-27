@@ -20,6 +20,7 @@ testpaths = [
     "packages/nexus-common/tests",
     "packages/nexus-ingestion/tests",
     "packages/nexus-sentiment/tests",
+    "tests",
 ]
 # A coroutine that is never awaited fails the test: the second filter is what catches it.
 filterwarnings = [
