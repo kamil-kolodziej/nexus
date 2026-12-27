@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter, deque
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, NamedTuple
 
 import structlog
@@ -12,6 +13,8 @@ from nexus_common.schemas.enums import EventType, Severity
 from nexus_common.schemas.health_alert import HealthAlert
 
 logger = structlog.get_logger()
+
+_MALFORMED_WINDOW = timedelta(seconds=60)
 
 
 class GapKey(NamedTuple):
@@ -48,7 +51,9 @@ class GapDetector:
         self._health_callback = health_callback
         self._last_event_times: dict[GapKey, datetime] = {}
         self._open_gaps: dict[GapKey, datetime] = {}  # stream -> when the gap was detected
-        self._malformed_counts: dict[str, list[datetime]] = {}
+        # Per adapter: (time, reason) of the malformed events inside the window.
+        self._malformed_counts: dict[str, deque[tuple[datetime, str]]] = {}
+        self._malformed_alerted: set[str] = set()  # adapters with an ongoing spike
         self._running = False
         self._task: asyncio.Task[None] | None = None
 
@@ -81,12 +86,19 @@ class GapDetector:
             return
         self._last_event_times[GapKey(adapter_id, asset, event_type)] = datetime.now(UTC)
 
-    def record_malformed(self, adapter_id: str) -> None:
+    def record_malformed(self, adapter_id: str, reason: str = "invalid") -> None:
         """Track a malformed event for rate monitoring."""
         now = datetime.now(UTC)
-        if adapter_id not in self._malformed_counts:
-            self._malformed_counts[adapter_id] = []
-        self._malformed_counts[adapter_id].append(now)
+        entries = self._malformed_counts.setdefault(adapter_id, deque())
+        entries.append((now, reason))
+        self._trim_malformed(entries, now)
+
+    @staticmethod
+    def _trim_malformed(entries: deque[tuple[datetime, str]], now: datetime) -> None:
+        """Drop the entries that are older than the rate window."""
+        cutoff = now - _MALFORMED_WINDOW
+        while entries and entries[0][0] <= cutoff:
+            entries.popleft()
 
     async def _check_loop(self) -> None:
         """Periodically check for gaps and malformed spikes."""
@@ -138,27 +150,31 @@ class GapDetector:
                 )
 
     async def _check_malformed_rates(self) -> None:
-        """Check malformed event rates per adapter."""
-        now = datetime.now(UTC)
-        for adapter_id, timestamps in list(self._malformed_counts.items()):
-            # Keep only last 60 seconds
-            cutoff = now.timestamp() - 60
-            recent = [t for t in timestamps if t.timestamp() > cutoff]
-            self._malformed_counts[adapter_id] = recent
-
-            rate_per_min = len(recent)
-            if rate_per_min > self._malformed_rate_threshold:
-                alert = HealthAlert(
+        """Alert once when an adapter's malformed rate rises above the threshold."""
+        for adapter_id, entries in list(self._malformed_counts.items()):
+            now = datetime.now(UTC)
+            self._trim_malformed(entries, now)
+            rate_per_min = len(entries)
+            if rate_per_min <= self._malformed_rate_threshold:
+                self._malformed_alerted.discard(adapter_id)
+                continue
+            if adapter_id in self._malformed_alerted:
+                continue
+            self._malformed_alerted.add(adapter_id)
+            reasons = Counter(reason for _, reason in entries).most_common()
+            await self._emit_alert(
+                HealthAlert(
                     alert_type="MALFORMED_SPIKE",
                     adapter_id=adapter_id,
                     severity=Severity.LOW,
                     timestamp=now,
                     message=(
                         f"{adapter_id} malformed event rate {rate_per_min}/min "
-                        f"exceeds threshold {self._malformed_rate_threshold}/min"
+                        f"exceeds threshold {self._malformed_rate_threshold}/min "
+                        f"({', '.join(f'{reason}={count}' for reason, count in reasons)})"
                     ),
                 )
-                await self._emit_alert(alert)
+            )
 
     async def _emit_alert(self, alert: HealthAlert) -> None:
         """Send alert to the health callback."""

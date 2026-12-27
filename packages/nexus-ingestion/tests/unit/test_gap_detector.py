@@ -203,3 +203,57 @@ class TestGapDetectorLifecycle:
         assert detector._running is True
         await detector.stop()
         assert detector._running is False
+
+
+class TestMalformedSpikeTransitions:
+    async def test_spike_alerts_once_until_recovery(
+        self, detector: GapDetector, alerts: list, clock: FakeClock
+    ) -> None:
+        for _ in range(12):  # two minutes of one bad event per 10 s
+            detector.record_malformed("binance:exchange", "invalid_price")
+            clock.advance(10)
+            await detector._check_malformed_rates()
+        assert [a.alert_type for a in alerts] == ["MALFORMED_SPIKE"]
+
+        clock.advance(60)
+        await detector._check_malformed_rates()
+        for _ in range(3):
+            detector.record_malformed("binance:exchange", "invalid_price")
+        await detector._check_malformed_rates()
+        await detector._check_malformed_rates()
+
+        assert [a.alert_type for a in alerts] == ["MALFORMED_SPIKE", "MALFORMED_SPIKE"]
+
+    async def test_spike_message_lists_reasons(self, detector: GapDetector, alerts: list) -> None:
+        for _ in range(3):
+            detector.record_malformed("binance:exchange", "missing_timestamp")
+        for _ in range(9):
+            detector.record_malformed("binance:exchange", "invalid_price")
+        await detector._check_malformed_rates()
+
+        assert [a.message for a in alerts] == [
+            "binance:exchange malformed event rate 12/min exceeds threshold 2/min "
+            "(invalid_price=9, missing_timestamp=3)"
+        ]
+
+    def test_old_entries_trimmed_on_insert(self, detector: GapDetector, clock: FakeClock) -> None:
+        detector.record_malformed("binance:exchange", "empty_book")
+        clock.advance(30)
+        detector.record_malformed("binance:exchange", "short_row")
+        clock.advance(31)
+        detector.record_malformed("binance:exchange", "invalid_price")
+
+        assert [reason for _, reason in detector._malformed_counts["binance:exchange"]] == [
+            "short_row",
+            "invalid_price",
+        ]
+
+    async def test_record_malformed_without_reason_still_works(
+        self, detector: GapDetector, alerts: list
+    ) -> None:
+        for _ in range(3):
+            detector.record_malformed("binance:exchange")
+        await detector._check_malformed_rates()
+
+        assert len(alerts) == 1
+        assert "(invalid=3)" in alerts[0].message
