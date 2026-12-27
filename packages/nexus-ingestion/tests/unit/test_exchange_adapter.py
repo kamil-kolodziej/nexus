@@ -462,7 +462,7 @@ class TestMalformedPayloadHandling:
         assert adapter._malformed_count >= 2
 
 
-# --- US2: Reconnection Tests (T031) ---
+# --- Reconnection tests ---
 
 
 class _FlakyExchange:
@@ -510,7 +510,7 @@ async def _connect(adapter: ExchangeAdapter) -> None:
 
 
 class TestReconnectionStateTransitions:
-    """US2: Adapter state transitions and health alert emission on reconnection."""
+    """Adapter state transitions and health alert emission on reconnection."""
 
     @pytest.mark.asyncio
     async def test_new_adapter_not_connected_and_first_update_is_silent(self) -> None:
