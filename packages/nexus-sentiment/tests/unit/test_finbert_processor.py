@@ -108,7 +108,6 @@ class TestFinBertAnalyze:
         assert result.label == "neutral"
 
     def test_perfect_three_way_tie_resolves_to_neutral(self, processor):
-        # CHK044 edge case.
         self._stub(processor, pos=1 / 3, neg=1 / 3, neutral=1 / 3)
         result = processor.analyze("Ambiguous")
         assert result.label == "neutral"

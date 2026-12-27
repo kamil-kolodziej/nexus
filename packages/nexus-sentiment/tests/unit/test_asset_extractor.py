@@ -121,7 +121,7 @@ class TestAssetExtractor:
 
 
 class TestSectorExtraction:
-    """US5: Sector tagging tests."""
+    """Sector tagging tests."""
 
     @pytest.fixture
     def extractor(self, dictionary_path):

@@ -96,7 +96,7 @@ def _assert_acked_with_scores(redis, publisher, message_id="msg-1") -> None:
 
 
 class TestSentimentServiceSingleAsset:
-    """US1: Single-asset article produces one SentimentScore."""
+    """Single-asset article produces one SentimentScore."""
 
     @pytest.fixture
     def mock_redis(self):
@@ -168,7 +168,7 @@ class TestSentimentServiceSingleAsset:
 
 
 class TestSentimentServiceMultiAsset:
-    """US2: Multi-asset article produces N SentimentScore events."""
+    """Multi-asset article produces N SentimentScore events."""
 
     @pytest.fixture
     def service(self):
@@ -223,7 +223,7 @@ class TestSentimentServiceMultiAsset:
 
 
 class TestSentimentServiceGeneralMarket:
-    """US4: Article with no assets produces asset=None."""
+    """Article with no assets produces asset=None."""
 
     @pytest.fixture
     def service(self):
@@ -259,7 +259,7 @@ class TestSentimentServiceGeneralMarket:
 
 
 class TestSentimentServiceErrorResilience:
-    """US6: Inference errors don't crash the loop."""
+    """Inference errors don't crash the loop."""
 
     @pytest.fixture
     def service(self):
@@ -320,7 +320,7 @@ class TestSentimentServiceErrorResilience:
 
 
 class TestSentimentServiceDeadLetterSweep:
-    """US6: Dead-letter claim sweep."""
+    """Dead-letter claim sweep."""
 
     async def test_dead_letter_claimed(self):
         config = _make_config(claim_sweep_interval=0)

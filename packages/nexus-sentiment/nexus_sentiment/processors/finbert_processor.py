@@ -58,7 +58,7 @@ class FinBertProcessor(BaseSentimentProcessor):
 
         # Label via softmax argmax over all three classes. Strict `>` so ties
         # fall through to "neutral" — avoids emitting a directional signal when
-        # the model is genuinely undecided (matches CHK044 in spec).
+        # the model is genuinely undecided.
         if pos > neg and pos > neutral:
             label = "positive"
         elif neg > pos and neg > neutral:
