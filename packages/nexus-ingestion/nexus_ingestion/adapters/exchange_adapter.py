@@ -281,7 +281,7 @@ class ExchangeAdapter(BaseAdapter):
                 payload={"bid": bid, "ask": ask, "last": last, "volume_24h": volume},
             )
         except Exception:
-            self.record_malformed()
+            self.record_malformed("normalize_error")
             self._logger.debug("normalize_tick_failed", asset=asset, exc_info=True)
             return None
 
@@ -295,7 +295,7 @@ class ExchangeAdapter(BaseAdapter):
             depth = max(len(bids), len(asks))
 
             if not bids and not asks:
-                self.record_malformed()
+                self.record_malformed("empty_book")
                 return None
 
             ts, problem = self._check_timestamp(ob.get("timestamp"))
@@ -311,7 +311,7 @@ class ExchangeAdapter(BaseAdapter):
                 payload={"bids": bids, "asks": asks, "depth": depth},
             )
         except Exception:
-            self.record_malformed()
+            self.record_malformed("normalize_error")
             self._logger.debug("normalize_order_book_failed", asset=asset, exc_info=True)
             return None
 
@@ -323,11 +323,11 @@ class ExchangeAdapter(BaseAdapter):
             side = trade.get("side")
 
             if price is None or amount is None or side is None:
-                self.record_malformed()
+                self.record_malformed("missing_field")
                 return None
 
             if price <= 0 or amount <= 0:
-                self.record_malformed()
+                self.record_malformed("non_positive_value")
                 return None
 
             ts, problem = self._check_timestamp(trade.get("timestamp"))
@@ -353,7 +353,7 @@ class ExchangeAdapter(BaseAdapter):
                 },
             )
         except Exception:
-            self.record_malformed()
+            self.record_malformed("normalize_error")
             self._logger.debug("normalize_trade_failed", asset=asset, exc_info=True)
             return None
 
@@ -361,13 +361,13 @@ class ExchangeAdapter(BaseAdapter):
         """Normalize ccxt OHLCV array [ts, o, h, l, c, v] to MarketEvent."""
         try:
             if len(ohlcv) < 6:
-                self.record_malformed()
+                self.record_malformed("short_row")
                 return None
 
             ts_ms, o, h, l_, c, v = ohlcv[:6]
 
             if any(x is None or x <= 0 for x in (o, h, l_, c)):
-                self.record_malformed()
+                self.record_malformed("non_positive_value")
                 return None
 
             # A candle's timestamp is the start of its interval, so its final update is
@@ -392,7 +392,7 @@ class ExchangeAdapter(BaseAdapter):
                 },
             )
         except Exception:
-            self.record_malformed()
+            self.record_malformed("normalize_error")
             self._logger.debug("normalize_candle_failed", asset=asset, exc_info=True)
             return None
 

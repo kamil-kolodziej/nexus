@@ -1672,3 +1672,45 @@ class TestDropReporting:
         assert [(e["event"], e["reason"]) for e in logs if e["log_level"] == "warning"] == [
             ("event_dropped_stale", "stale_timestamp")
         ]
+
+    @pytest.mark.parametrize(
+        ("method", "data", "reason"),
+        [
+            ("_normalize_tick", {"bid": None, "ask": 1.0, "last": 1.0}, "invalid_price"),
+            ("_normalize_tick", {"bid": 1.0, "ask": 0, "last": 1.0}, "invalid_price"),
+            ("_normalize_order_book", {"bids": [], "asks": []}, "empty_book"),
+            ("_normalize_trade", {"price": 1.0, "amount": 1.0, "side": None}, "missing_field"),
+            ("_normalize_trade", {"price": 0, "amount": 1.0, "side": "buy"}, "non_positive_value"),
+            ("_normalize_trade", {"price": 1.0, "amount": -1, "side": "buy"}, "non_positive_value"),
+            ("_normalize_candle", [1, 2, 3], "short_row"),
+            ("_normalize_candle", [0, None, 1.0, 1.0, 1.0, 1.0], "non_positive_value"),
+            ("_normalize_candle", [0, 1.0, 0, 1.0, 1.0, 1.0], "non_positive_value"),
+            ("_normalize_tick", {"bid": 1.0, "ask": 1.1, "last": 1.0}, "missing_timestamp"),
+            ("_normalize_order_book", {"bids": [[1.0, 1.0]]}, "missing_timestamp"),
+            (
+                "_normalize_trade",
+                {"price": 1.0, "amount": 1.0, "side": "buy", "timestamp": 9999999999999999},
+                "invalid_timestamp",
+            ),
+            ("_normalize_candle", [None, 1.0, 1.0, 1.0, 1.0, 1.0], "missing_timestamp"),
+            ("_normalize_tick", "not-a-dict", "normalize_error"),
+            ("_normalize_order_book", "not-a-dict", "normalize_error"),
+            ("_normalize_trade", "not-a-dict", "normalize_error"),
+            ("_normalize_candle", None, "normalize_error"),
+        ],
+    )
+    def test_malformed_reason_recorded(
+        self, adapter: ExchangeAdapter, method: str, data: object, reason: str
+    ) -> None:
+        with capture_logs() as logs:
+            assert getattr(adapter, method)("BTC/USDT", data) is None
+
+        assert adapter.health.malformed_by_reason == {reason: 1}
+        assert [e["reason"] for e in logs if e["log_level"] == "warning"] == [reason]
+
+    async def test_invalid_payload_reason_recorded(self, adapter: ExchangeAdapter) -> None:
+        with capture_logs() as logs:
+            assert await adapter._emit_event(_tick_event(ask=0.5)) is False
+
+        assert adapter.health.malformed_by_reason == {"invalid_payload": 1}
+        assert [e["reason"] for e in logs if e["log_level"] == "warning"] == ["invalid_payload"]

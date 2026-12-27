@@ -129,7 +129,7 @@ class BaseAdapter(abc.ABC):
         try:
             event.validated_payload()
         except ValueError as exc:  # pydantic.ValidationError is a ValueError
-            self.record_malformed()
+            self.record_malformed("invalid_payload")
             _logger.debug(
                 "payload_validation_failed",
                 adapter_id=self._adapter_id,
