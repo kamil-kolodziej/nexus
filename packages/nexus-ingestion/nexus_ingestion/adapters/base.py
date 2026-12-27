@@ -44,6 +44,8 @@ class BaseAdapter(abc.ABC):
         self._event_count = 0
         self._error_count = 0
         self._malformed_count = 0
+        self._stale_count = 0
+        self._malformed_reasons: dict[str, int] = {}
         self._event_callback: Callable[[MarketEvent], Any] | None = None
         self._health_callback: Callable[[HealthAlert], Any] | None = None
         self._malformed_callback = malformed_callback  # (adapter_id, reason)
@@ -78,6 +80,8 @@ class BaseAdapter(abc.ABC):
             event_count=self._event_count,
             error_count=self._error_count,
             malformed_count=self._malformed_count,
+            stale_count=self._stale_count,
+            malformed_by_reason=dict(self._malformed_reasons),
         )
 
     def record_event(self) -> None:
@@ -92,12 +96,19 @@ class BaseAdapter(abc.ABC):
     def record_malformed(self, reason: str = "invalid") -> None:
         """Mark that a malformed event was dropped."""
         self._malformed_count += 1
+        self._malformed_reasons[reason] = self._malformed_reasons.get(reason, 0) + 1
         self._log_drop("event_dropped_malformed", reason)
         if self._malformed_callback is not None:
             try:
                 self._malformed_callback(self._adapter_id, reason)
             except Exception:
                 self._logger.error("malformed_callback_failed", exc_info=True)
+
+    def record_stale(self, age_s: float | None = None) -> None:
+        """Mark that an event was dropped for its timestamp; it is not counted as malformed."""
+        self._stale_count += 1
+        fields = {} if age_s is None else {"age_s": age_s}
+        self._log_drop("event_dropped_stale", "stale_timestamp", **fields)
 
     def _log_drop(self, event: str, reason: str, **fields: Any) -> None:
         """Warn about the first drop of a reason, then at most once per interval with a count."""

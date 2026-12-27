@@ -48,3 +48,5 @@ class AdapterHealth(BaseModel):
     event_count: int = 0
     error_count: int = 0
     malformed_count: int = 0
+    stale_count: int = 0
+    malformed_by_reason: dict[str, int] = Field(default_factory=dict)

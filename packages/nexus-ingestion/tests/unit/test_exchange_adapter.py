@@ -257,13 +257,15 @@ class TestCandleNormalization:
         strict = ExchangeAdapter("binance", timestamp_tolerance=60)
         event = strict._normalize_candle("BTC/USDT", self._candle_aged(125))
         assert event is None
-        assert strict._malformed_count == 1
+        assert strict._stale_count == 1
+        assert strict._malformed_count == 0
 
     def test_future_candle_still_rejected(self) -> None:
         strict = ExchangeAdapter("binance", timestamp_tolerance=60)
         event = strict._normalize_candle("BTC/USDT", self._candle_aged(-90))
         assert event is None
-        assert strict._malformed_count == 1
+        assert strict._stale_count == 1
+        assert strict._malformed_count == 0
 
     @pytest.mark.asyncio
     async def test_watch_and_payload_use_the_same_timeframe(self) -> None:
@@ -447,7 +449,8 @@ class TestTimestampTolerance:
         }
         assert strict._normalize_trade("BTC/USDT", trade) is None
         assert strict._normalize_order_book("BTC/USDT", book) is None
-        assert strict._malformed_count == 3
+        assert strict._stale_count == 3
+        assert strict._malformed_count == 0
 
 
 class TestMalformedPayloadHandling:
@@ -946,7 +949,8 @@ class TestOrderBookTimestamp:
         ob = {"bids": [[67234.50, 1.5]], "asks": [[67235.10, 0.8]], "timestamp": old_ts_ms}
         event = adapter._normalize_order_book("BTC/USDT", ob)
         assert event is None
-        assert adapter._malformed_count == 1
+        assert adapter._stale_count == 1
+        assert adapter._malformed_count == 0
 
 
 class TestConnect:
@@ -1508,8 +1512,8 @@ class TestNormalizationEdgeCases:
 
     def test_parse_timestamp_overflow_returns_none(self, adapter: ExchangeAdapter) -> None:
         # An absurdly large timestamp triggers OverflowError/OSError
-        result = adapter._parse_timestamp(9999999999999999)
-        assert result is None
+        result = adapter._check_timestamp(9999999999999999)
+        assert result == (None, "invalid_timestamp")
 
     def test_normalize_trade_stale_timestamp_returns_none(self, adapter: ExchangeAdapter) -> None:
         """Covers the ts is None branch inside _normalize_trade (stale timestamp path)."""
@@ -1523,14 +1527,16 @@ class TestNormalizationEdgeCases:
         }
         event = adapter._normalize_trade("BTC/USDT", trade)
         assert event is None
-        assert adapter._malformed_count >= 1
+        assert adapter._stale_count == 1
+        assert adapter._malformed_count == 0
 
     def test_normalize_candle_stale_timestamp_returns_none(self, adapter: ExchangeAdapter) -> None:
         """Covers the ts is None branch inside _normalize_candle (stale timestamp path)."""
         old_ts_ms = int((time.time() - 300) * 1000)
         event = adapter._normalize_candle("BTC/USDT", [old_ts_ms, 100.0, 110.0, 90.0, 105.0, 500.0])
         assert event is None
-        assert adapter._malformed_count >= 1
+        assert adapter._stale_count == 1
+        assert adapter._malformed_count == 0
 
 
 class TestTransitionNoCallback:
@@ -1569,6 +1575,10 @@ class TestTransitionNoCallback:
         adapter.status = AdapterStatus.RECONNECTING
         await adapter._check_and_transition_to_down(1)
         async_cb.assert_awaited_once()
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
 
 
 class TestDropReporting:
@@ -1622,4 +1632,43 @@ class TestDropReporting:
             ("event_dropped_malformed", "binance:exchange", "invalid_price", 1),
             ("event_dropped_malformed", "binance:exchange", "empty_book", 1),
             ("event_dropped_malformed", "binance:exchange", "invalid_price", 3),
+        ]
+
+    @pytest.mark.parametrize(
+        ("ts", "problem"),
+        [
+            (None, "missing_timestamp"),
+            (9999999999999999, "invalid_timestamp"),
+            (float("nan"), "invalid_timestamp"),
+            (0, "stale_timestamp"),
+            (4102444800000, "stale_timestamp"),  # year 2100: too far in the future
+        ],
+    )
+    def test_check_timestamp_reasons(
+        self, adapter: ExchangeAdapter, ts: float | None, problem: str
+    ) -> None:
+        assert adapter._check_timestamp(ts) == (None, problem)
+
+    def test_check_timestamp_accepts_current_time(self, adapter: ExchangeAdapter) -> None:
+        ts_ms = int(time.time() * 1000)
+
+        dt, problem = adapter._check_timestamp(ts_ms)
+
+        assert problem is None
+        assert dt == datetime.fromtimestamp(ts_ms / 1000, tz=UTC)
+
+    def test_stale_not_counted_as_malformed(self) -> None:
+        calls: list[tuple[str, str]] = []
+        a = ExchangeAdapter("binance", malformed_callback=lambda i, r: calls.append((i, r)))
+        ticker = {"bid": 1.0, "ask": 1.1, "last": 1.0, "timestamp": _now_ms() - 300_000}
+
+        with capture_logs() as logs:
+            assert a._normalize_tick("BTC/USDT", ticker) is None
+
+        assert a.health.stale_count == 1
+        assert a.health.malformed_count == 0
+        assert a.health.malformed_by_reason == {}
+        assert calls == []
+        assert [(e["event"], e["reason"]) for e in logs if e["log_level"] == "warning"] == [
+            ("event_dropped_stale", "stale_timestamp")
         ]

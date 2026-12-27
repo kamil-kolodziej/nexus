@@ -15,6 +15,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from nexus_common.schemas.enums import EventType
+from nexus_common.schemas.health_alert import AdapterHealth
 from nexus_common.schemas.market_event import (
     Candle,
     MarketEvent,
@@ -386,3 +387,11 @@ def _article(url: str) -> NewsArticle:
         source_name="test",
         published_at=datetime.now(UTC),
     )
+
+
+class TestAdapterHealth:
+    def test_drop_counter_defaults(self) -> None:
+        health = AdapterHealth(adapter_id="binance:exchange", adapter_type="exchange")
+
+        assert health.stale_count == 0
+        assert health.malformed_by_reason == {}

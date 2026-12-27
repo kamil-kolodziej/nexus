@@ -268,9 +268,9 @@ class ExchangeAdapter(BaseAdapter):
                 self.record_malformed("invalid_price")
                 return None
 
-            ts = self._parse_timestamp(ticker.get("timestamp"))
+            ts, problem = self._check_timestamp(ticker.get("timestamp"))
             if ts is None:
-                self.record_malformed()
+                self._drop_for_timestamp(str(problem))
                 return None
 
             return MarketEvent(
@@ -298,9 +298,9 @@ class ExchangeAdapter(BaseAdapter):
                 self.record_malformed()
                 return None
 
-            ts = self._parse_timestamp(ob.get("timestamp"))
+            ts, problem = self._check_timestamp(ob.get("timestamp"))
             if ts is None:
-                self.record_malformed()
+                self._drop_for_timestamp(str(problem))
                 return None
 
             return MarketEvent(
@@ -330,9 +330,9 @@ class ExchangeAdapter(BaseAdapter):
                 self.record_malformed()
                 return None
 
-            ts = self._parse_timestamp(trade.get("timestamp"))
+            ts, problem = self._check_timestamp(trade.get("timestamp"))
             if ts is None:
-                self.record_malformed()
+                self._drop_for_timestamp(str(problem))
                 return None
 
             # A missing id stays empty and fails validation; str(None) would look like a real id.
@@ -372,9 +372,9 @@ class ExchangeAdapter(BaseAdapter):
 
             # A candle's timestamp is the start of its interval, so its final update is
             # up to one period older than the event time of a tick or trade.
-            ts = self._parse_timestamp(ts_ms, max_age_extra=_CANDLE_PERIOD_S)
+            ts, problem = self._check_timestamp(ts_ms, max_age_extra=_CANDLE_PERIOD_S)
             if ts is None:
-                self.record_malformed()
+                self._drop_for_timestamp(str(problem))
                 return None
 
             return MarketEvent(
@@ -396,36 +396,34 @@ class ExchangeAdapter(BaseAdapter):
             self._logger.debug("normalize_candle_failed", asset=asset, exc_info=True)
             return None
 
-    def _parse_timestamp(
+    def _check_timestamp(
         self, ts: int | float | None, *, max_age_extra: float = 0.0
-    ) -> datetime | None:
+    ) -> tuple[datetime | None, str | None]:
         """Parse millisecond timestamp, validate against tolerance window.
 
         Timestamps may be at most `timestamp_tolerance` s in the future and at most
-        `timestamp_tolerance + max_age_extra` s in the past.
+        `timestamp_tolerance + max_age_extra` s in the past. Returns `(dt, None)`, or
+        `(None, problem)` with problem `missing_timestamp`, `invalid_timestamp` or
+        `stale_timestamp`.
         """
         if ts is None:
-            return None
+            return None, "missing_timestamp"
 
         try:
             dt = datetime.fromtimestamp(ts / 1000, tz=UTC)
-            now = datetime.now(UTC)
-            age = (now - dt).total_seconds()
-            if age > self._timestamp_tolerance + max_age_extra or age < -self._timestamp_tolerance:
-                log_fields: dict[str, Any] = {}
-                if max_age_extra:
-                    log_fields["max_age_extra_s"] = max_age_extra
-                self._logger.debug(
-                    "timestamp_tolerance_exceeded",
-                    ts=dt.isoformat(),
-                    diff_s=round(abs(age), 1),
-                    tolerance_s=self._timestamp_tolerance,
-                    **log_fields,
-                )
-                return None
-            return dt
         except (ValueError, OSError, OverflowError):
-            return None
+            return None, "invalid_timestamp"
+        age = (datetime.now(UTC) - dt).total_seconds()
+        if age > self._timestamp_tolerance + max_age_extra or age < -self._timestamp_tolerance:
+            return None, "stale_timestamp"
+        return dt, None
+
+    def _drop_for_timestamp(self, problem: str) -> None:
+        """Count an event whose timestamp is unusable; a stale one is not malformed."""
+        if problem == "stale_timestamp":
+            self.record_stale()
+        else:
+            self.record_malformed(problem)
 
     async def _handle_watch_error(self, method: str, asset: str, error: Exception) -> None:
         """Handle errors from watch methods with health alert emission."""
