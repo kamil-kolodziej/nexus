@@ -7,7 +7,7 @@ import re
 from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from nexus_common.schemas.enums import EventType
 
@@ -16,10 +16,14 @@ _SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 
 
 # --- Payload models ---
+# NaN and Infinity are not valid JSON, so every payload model with float fields rejects them.
+_FINITE = ConfigDict(allow_inf_nan=False)
 
 
 class Tick(BaseModel):
     """Best bid/ask snapshot from an exchange."""
+
+    model_config = _FINITE
 
     bid: float = Field(gt=0)
     ask: float = Field(gt=0)
@@ -36,6 +40,8 @@ class Tick(BaseModel):
 
 class OrderBookUpdate(BaseModel):
     """Order book depth snapshot or delta."""
+
+    model_config = _FINITE
 
     bids: list[list[float]] = Field(min_length=0)
     asks: list[list[float]] = Field(min_length=0)
@@ -71,6 +77,8 @@ class OrderBookUpdate(BaseModel):
 class Trade(BaseModel):
     """Individual trade execution on the exchange."""
 
+    model_config = _FINITE
+
     trade_id: str = Field(min_length=1)
     price: float = Field(gt=0)
     amount: float = Field(gt=0)
@@ -80,6 +88,8 @@ class Trade(BaseModel):
 
 class Candle(BaseModel):
     """OHLCV candlestick data."""
+
+    model_config = _FINITE
 
     open: float = Field(gt=0)
     high: float = Field(gt=0)

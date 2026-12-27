@@ -152,6 +152,47 @@ class TestOrderBookProperties:
 # --- Property Tests: Trade ---
 
 
+class TestOrderBookFiniteNumbers:
+    @pytest.mark.parametrize("value", [float("nan"), float("inf")], ids=["nan", "inf"])
+    @pytest.mark.parametrize("position", [0, 1], ids=["price", "quantity"])
+    @pytest.mark.parametrize("side", ["bids", "asks"])
+    def test_non_finite_level_rejected(self, side: str, position: int, value: float) -> None:
+        level = [1.0, 1.0]
+        level[position] = value
+        payload: dict[str, object] = {"bids": [], "asks": [], "depth": 1, side: [level]}
+
+        with pytest.raises(ValueError, match="finite number"):
+            OrderBookUpdate.model_validate(payload)
+
+
+_VALID_PAYLOADS: dict[type[Tick | Trade | Candle], dict[str, object]] = {
+    Tick: {"bid": 1.0, "ask": 2.0, "last": 1.0, "volume_24h": 1.0},
+    Trade: {"trade_id": "1", "price": 1.0, "amount": 1.0, "side": "buy"},
+    Candle: {"open": 2.0, "high": 3.0, "low": 1.0, "close": 2.0, "volume": 1.0, "timeframe": "1m"},
+}
+
+
+class TestScalarFiniteNumbers:
+    @pytest.mark.parametrize("value", [float("nan"), float("inf")], ids=["nan", "inf"])
+    @pytest.mark.parametrize(
+        ("model", "field"),
+        [
+            (Tick, "ask"),
+            (Tick, "last"),
+            (Tick, "volume_24h"),
+            (Trade, "price"),
+            (Trade, "amount"),
+            (Candle, "high"),
+            (Candle, "volume"),
+        ],
+    )
+    def test_non_finite_field_rejected(
+        self, model: type[Tick | Trade | Candle], field: str, value: float
+    ) -> None:
+        with pytest.raises(ValueError, match="finite number"):
+            model.model_validate(_VALID_PAYLOADS[model] | {field: value})
+
+
 class TestTradeProperties:
     @given(trade_strategy())
     @settings(max_examples=50)

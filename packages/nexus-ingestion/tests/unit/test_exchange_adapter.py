@@ -339,6 +339,24 @@ class TestContractValidity:
         assert adapter._malformed_count == 1
         assert adapter._event_count == 0
 
+    async def test_book_with_nan_size_is_dropped_and_counted(
+        self, adapter: ExchangeAdapter
+    ) -> None:
+        ob = {
+            "bids": [[1.0, float("nan")]],
+            "asks": [[2.0, 1.0]],
+            "timestamp": int(time.time() * 1000),
+        }
+        event = adapter._normalize_order_book("BTC/USDT", ob)
+        assert event is not None
+
+        emitted = await adapter._emit_event(event)
+
+        assert emitted is False
+        assert adapter._captured_events == []  # type: ignore[attr-defined]
+        assert adapter._malformed_count == 1
+        assert adapter._event_count == 0
+
     async def test_valid_event_is_emitted_and_counted(self, adapter: ExchangeAdapter) -> None:
         event = _tick_event()
 
