@@ -24,7 +24,11 @@ class VaderProcessor(BaseSentimentProcessor):
         self._analyzer = SentimentIntensityAnalyzer()
 
     def analyze(self, text: str) -> SentimentResult:
-        """Run VADER inference on text."""
+        """Run VADER inference on text.
+
+        ``confidence`` is ``abs(compound)``: it measures sentiment strength, not certainty; neutral
+        texts have confidence near 0. It is not comparable with FinBERT's class probability.
+        """
         if self._analyzer is None:
             msg = "VaderProcessor not loaded — call load() first"
             raise RuntimeError(msg)

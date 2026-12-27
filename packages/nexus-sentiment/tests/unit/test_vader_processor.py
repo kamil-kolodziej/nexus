@@ -70,6 +70,12 @@ class TestVaderProcessor:
         result = processor.analyze("The meeting is scheduled for tomorrow at 3pm.")
         assert result.label == "neutral"
 
+    async def test_neutral_text_has_low_confidence(self, processor):
+        """confidence is the sentiment strength, so neutral text scores near 0."""
+        result = processor.analyze("The committee will meet on Tuesday.")
+        assert result.label == "neutral"
+        assert result.confidence < 0.1
+
     async def test_model_id_format(self, processor):
         assert "vader:" in processor.model_id
 

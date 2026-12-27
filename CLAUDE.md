@@ -167,6 +167,8 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
 - `processor_type = "finbert"` without the `[finbert]` extra fails at startup with `ImportError`. The first FinBERT run
   downloads `ProsusAI/finbert` from Hugging Face. Unit tests mock the pipeline; some skip depending on whether
   `transformers` is installed.
+- `SentimentScore.confidence` differs by model: VADER's is `abs(compound)` (sentiment strength, near 0 for neutral
+  text), FinBERT's is the class probability. Do not filter both with one threshold.
 - The sentiment consumer group is created at `$`: news published before the group first exists is never scored.
 - `ExchangeAdapter` drops any event whose timestamp is more than `timestamp_tolerance` s from now. Such events are
   counted as stale, not malformed, and logged at WARNING (rate-limited).
