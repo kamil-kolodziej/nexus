@@ -333,13 +333,17 @@ class ExchangeAdapter(BaseAdapter):
                 self.record_malformed()
                 return None
 
+            # A missing id stays empty and fails validation; str(None) would look like a real id.
+            raw_id = trade.get("id")
+            trade_id = "" if raw_id is None else str(raw_id)
+
             return MarketEvent(
                 source=self.adapter_id,
                 asset=asset,
                 timestamp=ts,
                 event_type=EventType.TRADE,
                 payload={
-                    "trade_id": str(trade.get("id", "")),
+                    "trade_id": trade_id,
                     "price": price,
                     "amount": amount,
                     "side": side,

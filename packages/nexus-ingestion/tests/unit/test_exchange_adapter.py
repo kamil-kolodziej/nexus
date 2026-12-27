@@ -189,6 +189,39 @@ class TestTradeNormalization:
         event = adapter._normalize_trade("BTC/USDT", trade)
         assert event is None
 
+    @pytest.mark.parametrize("trade_id", [None, ""])
+    async def test_trade_without_id_is_malformed(
+        self, adapter: ExchangeAdapter, trade_id: str | None
+    ) -> None:
+        trade = {
+            "id": trade_id,
+            "price": 1.0,
+            "amount": 1.0,
+            "side": "buy",
+            "timestamp": int(time.time() * 1000),
+        }
+        event = adapter._normalize_trade("BTC/USDT", trade)
+        assert event is not None
+
+        await adapter._emit_event(event)
+
+        assert adapter._captured_events == []  # type: ignore[attr-defined]
+        assert adapter._malformed_count == 1
+
+    def test_numeric_trade_id_becomes_string(self, adapter: ExchangeAdapter) -> None:
+        trade = {
+            "id": 123,
+            "price": 1.0,
+            "amount": 1.0,
+            "side": "buy",
+            "timestamp": int(time.time() * 1000),
+        }
+
+        event = adapter._normalize_trade("BTC/USDT", trade)
+
+        assert event is not None
+        assert event.payload["trade_id"] == "123"
+
 
 class TestCandleNormalization:
     def test_valid_candle(self, adapter: ExchangeAdapter) -> None:
