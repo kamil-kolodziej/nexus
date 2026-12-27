@@ -5,6 +5,7 @@ Tests threshold triggering, DATA_GAP alert emission, timer reset, multi-asset in
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -215,7 +216,7 @@ class TestMalformedSpikeTransitions:
             await detector._check_malformed_rates()
         assert [a.alert_type for a in alerts] == ["MALFORMED_SPIKE"]
 
-        clock.advance(60)
+        clock.advance(90)
         await detector._check_malformed_rates()
         for _ in range(3):
             detector.record_malformed("binance:exchange", "invalid_price")
@@ -257,3 +258,55 @@ class TestMalformedSpikeTransitions:
 
         assert len(alerts) == 1
         assert "(invalid=3)" in alerts[0].message
+
+    @pytest.mark.parametrize("period_s", [21, 25, 29])
+    async def test_trickle_around_threshold_alerts_once(
+        self, detector: GapDetector, alerts: list, clock: FakeClock, period_s: int
+    ) -> None:
+        for second in range(3600):  # the rate keeps crossing the threshold for an hour
+            if second % period_s == 0:
+                detector.record_malformed("binance:exchange", "invalid_price")
+            if second % 10 == 0:
+                await detector._check_malformed_rates()
+            clock.advance(1)
+
+        assert [a.alert_type for a in alerts] == ["MALFORMED_SPIKE"]
+
+    async def test_spike_ends_after_a_full_window_at_or_below_threshold(
+        self, detector: GapDetector, alerts: list, clock: FakeClock
+    ) -> None:
+        async def burst() -> None:
+            for _ in range(3):
+                detector.record_malformed("binance:exchange", "invalid_price")
+            await detector._check_malformed_rates()
+
+        await burst()
+        # The rate is back at the threshold 60 s after the burst and has to stay there for 60 s.
+        clock.advance(119)
+        await detector._check_malformed_rates()
+        await burst()
+        assert len(alerts) == 1
+
+        clock.advance(120)
+        await detector._check_malformed_rates()
+        await burst()
+        assert len(alerts) == 2
+
+
+async def test_check_hooks_run_on_every_periodic_check() -> None:
+    detector = GapDetector(check_interval=0.01)
+    calls: list[int] = []
+    twice = asyncio.Event()
+
+    def hook() -> None:
+        calls.append(1)
+        if len(calls) == 2:
+            twice.set()
+
+    detector.add_check_hook(hook)
+    await detector.start()
+    try:
+        async with asyncio.timeout(5):
+            await twice.wait()
+    finally:
+        await detector.stop()

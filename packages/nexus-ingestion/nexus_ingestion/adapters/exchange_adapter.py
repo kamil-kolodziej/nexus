@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -270,7 +271,7 @@ class ExchangeAdapter(BaseAdapter):
 
             ts, problem = self._check_timestamp(ticker.get("timestamp"))
             if ts is None:
-                self._drop_for_timestamp(str(problem))
+                self._drop_for_timestamp(str(problem), ticker.get("timestamp"))
                 return None
 
             return MarketEvent(
@@ -300,7 +301,7 @@ class ExchangeAdapter(BaseAdapter):
 
             ts, problem = self._check_timestamp(ob.get("timestamp"))
             if ts is None:
-                self._drop_for_timestamp(str(problem))
+                self._drop_for_timestamp(str(problem), ob.get("timestamp"))
                 return None
 
             return MarketEvent(
@@ -332,7 +333,7 @@ class ExchangeAdapter(BaseAdapter):
 
             ts, problem = self._check_timestamp(trade.get("timestamp"))
             if ts is None:
-                self._drop_for_timestamp(str(problem))
+                self._drop_for_timestamp(str(problem), trade.get("timestamp"))
                 return None
 
             # A missing id stays empty and fails validation; str(None) would look like a real id.
@@ -374,7 +375,7 @@ class ExchangeAdapter(BaseAdapter):
             # up to one period older than the event time of a tick or trade.
             ts, problem = self._check_timestamp(ts_ms, max_age_extra=_CANDLE_PERIOD_S)
             if ts is None:
-                self._drop_for_timestamp(str(problem))
+                self._drop_for_timestamp(str(problem), ts_ms)
                 return None
 
             return MarketEvent(
@@ -418,10 +419,10 @@ class ExchangeAdapter(BaseAdapter):
             return None, "stale_timestamp"
         return dt, None
 
-    def _drop_for_timestamp(self, problem: str) -> None:
+    def _drop_for_timestamp(self, problem: str, ts: int | float | None) -> None:
         """Count an event whose timestamp is unusable; a stale one is not malformed."""
-        if problem == "stale_timestamp":
-            self.record_stale()
+        if problem == "stale_timestamp" and ts is not None:
+            self.record_stale(round(time.time() - ts / 1000, 1))
         else:
             self.record_malformed(problem)
 

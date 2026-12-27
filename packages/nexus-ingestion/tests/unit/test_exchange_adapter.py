@@ -1714,3 +1714,35 @@ class TestDropReporting:
 
         assert adapter.health.malformed_by_reason == {"invalid_payload": 1}
         assert [e["reason"] for e in logs if e["log_level"] == "warning"] == ["invalid_payload"]
+
+    def test_suppressed_drops_flushed_once_interval_ends(self) -> None:
+        a = ExchangeAdapter("binance")
+        clock = "nexus_ingestion.adapters.base.time.monotonic"
+
+        with capture_logs() as logs:
+            with patch(clock, return_value=1000.0):
+                for _ in range(5):
+                    a.record_malformed("invalid_price")
+                    a.record_stale()
+            with patch(clock, return_value=1059.0):
+                a.flush_drop_logs()
+            assert len(logs) == 2  # the first drop of each reason
+            with patch(clock, return_value=1060.0):
+                a.flush_drop_logs()
+                a.flush_drop_logs()
+            with patch(clock, return_value=2000.0):
+                a.flush_drop_logs()
+
+        assert [(e["log_level"], e["event"], e["reason"], e["dropped"]) for e in logs[2:]] == [
+            ("warning", "event_dropped_malformed", "invalid_price", 4),
+            ("warning", "event_dropped_stale", "stale_timestamp", 4),
+        ]
+
+    @pytest.mark.parametrize("age_s", [300, -300])
+    def test_stale_warning_has_age(self, adapter: ExchangeAdapter, age_s: int) -> None:
+        ticker = {"bid": 1.0, "ask": 1.1, "last": 1.0, "timestamp": _now_ms() - age_s * 1000}
+
+        with capture_logs() as logs:
+            assert adapter._normalize_tick("BTC/USDT", ticker) is None
+
+        assert [e["age_s"] for e in logs] == [pytest.approx(age_s, abs=5)]

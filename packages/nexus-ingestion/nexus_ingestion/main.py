@@ -100,6 +100,7 @@ async def run() -> None:
             malformed_callback=gap_detector.record_malformed,
         )
         service.register_adapter(exchange_adapter)
+        gap_detector.add_check_hook(exchange_adapter.flush_drop_logs)
         for asset, event_type in exchange_adapter.expected_streams():
             gap_detector.expect(exchange_adapter.adapter_id, asset, event_type)
     else:
@@ -117,6 +118,7 @@ async def run() -> None:
             malformed_callback=gap_detector.record_malformed,
         )
         service.register_adapter(news_adapter)
+        gap_detector.add_check_hook(news_adapter.flush_drop_logs)
 
     loop = asyncio.get_running_loop()
     stop_event = asyncio.Event()

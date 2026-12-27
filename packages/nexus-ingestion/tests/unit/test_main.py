@@ -92,3 +92,31 @@ async def test_run_wires_every_adapter_to_the_malformed_rate_check(
         await main.run()
 
     assert wired == ["binance:exchange", "feed:news"]
+
+
+async def test_run_flushes_the_drop_log_of_every_adapter_periodically(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NEXUS_CONFIG_FILE", raising=False)
+    monkeypatch.setenv("NEXUS_SUBSCRIBED_ASSETS", '["BTC/USDT"]')
+    monkeypatch.setenv("NEXUS_NEWS_SOURCES", '[{"name": "feed", "url": "https://example.com/rss"}]')
+    from nexus_ingestion import main
+
+    hooks: list = []
+
+    def add_check_hook(detector: object, hook: object) -> None:
+        hooks.append(hook)
+
+    with (
+        patch.object(main, "create_redis_client", AsyncMock()),
+        patch.object(main.IngestionService, "start", AsyncMock(side_effect=_StopAtStart)),
+        patch.object(main.GapDetector, "add_check_hook", add_check_hook),
+        pytest.raises(_StopAtStart),
+    ):
+        await main.run()
+
+    assert [(hook.__func__.__name__, hook.__self__.adapter_id) for hook in hooks] == [
+        ("flush_drop_logs", "binance:exchange"),
+        ("flush_drop_logs", "feed:news"),
+    ]

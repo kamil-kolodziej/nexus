@@ -54,6 +54,8 @@ class GapDetector:
         # Per adapter: (time, reason) of the malformed events inside the window.
         self._malformed_counts: dict[str, deque[tuple[datetime, str]]] = {}
         self._malformed_alerted: set[str] = set()  # adapters with an ongoing spike
+        self._malformed_above_until: dict[str, datetime] = {}  # when the rate last exceeded it
+        self._check_hooks: list[Callable[[], None]] = []
         self._running = False
         self._task: asyncio.Task[None] | None = None
 
@@ -72,6 +74,10 @@ class GapDetector:
                 await self._task
             except asyncio.CancelledError:
                 pass
+
+    def add_check_hook(self, hook: Callable[[], None]) -> None:
+        """Run `hook` on every periodic check."""
+        self._check_hooks.append(hook)
 
     def expect(self, adapter_id: str, asset: str, event_type: EventType) -> None:
         """Start watching a stream.
@@ -92,6 +98,10 @@ class GapDetector:
         entries = self._malformed_counts.setdefault(adapter_id, deque())
         entries.append((now, reason))
         self._trim_malformed(entries, now)
+        if len(entries) > self._malformed_rate_threshold:
+            # The rate stays above the threshold until this entry leaves the window.
+            oldest_excess = entries[-(self._malformed_rate_threshold + 1)][0]
+            self._malformed_above_until[adapter_id] = oldest_excess + _MALFORMED_WINDOW
 
     @staticmethod
     def _trim_malformed(entries: deque[tuple[datetime, str]], now: datetime) -> None:
@@ -105,6 +115,8 @@ class GapDetector:
         while self._running:
             try:
                 await asyncio.sleep(self._check_interval)
+                for hook in self._check_hooks:
+                    hook()
                 await self._check_gaps()
                 await self._check_malformed_rates()
             except asyncio.CancelledError:
@@ -150,13 +162,19 @@ class GapDetector:
                 )
 
     async def _check_malformed_rates(self) -> None:
-        """Alert once when an adapter's malformed rate rises above the threshold."""
+        """Alert once when an adapter's malformed rate rises above the threshold.
+
+        The spike ends only after the rate has stayed at or below the threshold for a full window,
+        so a rate that hovers around it does not alert again and again.
+        """
         for adapter_id, entries in list(self._malformed_counts.items()):
             now = datetime.now(UTC)
             self._trim_malformed(entries, now)
             rate_per_min = len(entries)
             if rate_per_min <= self._malformed_rate_threshold:
-                self._malformed_alerted.discard(adapter_id)
+                above_until = self._malformed_above_until.get(adapter_id)
+                if above_until is not None and now - above_until >= _MALFORMED_WINDOW:
+                    self._malformed_alerted.discard(adapter_id)
                 continue
             if adapter_id in self._malformed_alerted:
                 continue

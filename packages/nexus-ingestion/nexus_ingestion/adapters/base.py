@@ -18,6 +18,8 @@ from pydantic import ValidationError
 _logger = structlog.get_logger()
 
 _DROP_LOG_INTERVAL_S = 60.0
+_MALFORMED_EVENT = "event_dropped_malformed"
+_STALE_REASON = "stale_timestamp"
 
 
 def _first_error(exc: ValueError) -> str:
@@ -97,7 +99,7 @@ class BaseAdapter(abc.ABC):
         """Mark that a malformed event was dropped."""
         self._malformed_count += 1
         self._malformed_reasons[reason] = self._malformed_reasons.get(reason, 0) + 1
-        self._log_drop("event_dropped_malformed", reason)
+        self._log_drop(_MALFORMED_EVENT, reason)
         if self._malformed_callback is not None:
             try:
                 self._malformed_callback(self._adapter_id, reason)
@@ -108,7 +110,16 @@ class BaseAdapter(abc.ABC):
         """Mark that an event was dropped for its timestamp; it is not counted as malformed."""
         self._stale_count += 1
         fields = {} if age_s is None else {"age_s": age_s}
-        self._log_drop("event_dropped_stale", "stale_timestamp", **fields)
+        self._log_drop("event_dropped_stale", _STALE_REASON, **fields)
+
+    def flush_drop_logs(self) -> None:
+        """Warn about held-back drops whose interval has ended; to be called periodically."""
+        now = time.monotonic()
+        for reason, (logged_at, unreported) in list(self._drop_log_state.items()):
+            if unreported and now - logged_at >= _DROP_LOG_INTERVAL_S:
+                self._drop_log_state[reason] = (now, 0)
+                event = "event_dropped_stale" if reason == _STALE_REASON else _MALFORMED_EVENT
+                self._logger.warning(event, reason=reason, dropped=unreported)
 
     def _log_drop(self, event: str, reason: str, **fields: Any) -> None:
         """Warn about the first drop of a reason, then at most once per interval with a count."""
