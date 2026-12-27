@@ -58,6 +58,17 @@ def redis_url() -> Iterator[str]:
         yield f"redis://localhost:{container.get_exposed_port(6379)}"
 
 
+async def _row_counts(dsn: str) -> tuple[int, int]:
+    conn = await asyncpg.connect(dsn)
+    try:
+        return (
+            await conn.fetchval("SELECT count(*) FROM market_events"),
+            await conn.fetchval("SELECT count(*) FROM sentiment_scores"),
+        )
+    finally:
+        await conn.close()
+
+
 def _rss_session(body: bytes) -> MagicMock:
     """A stand-in for the aiohttp session: every `get()` answers with `body`."""
 
@@ -134,6 +145,9 @@ async def test_rss_article_becomes_score_and_rows(redis_url: str, schema_dsn: st
 
             async with asyncio.timeout(10):
                 while await redis.xlen(config.output_stream) < 2:
+                    await asyncio.sleep(0.05)
+                # `stop()` during a running COPY can write its batch twice: let the writers finish.
+                while min(await _row_counts(schema_dsn)) < 2:
                     await asyncio.sleep(0.05)
             entries = [fields for _id, fields in await redis.xrange(config.output_stream)]
             pending = await redis.xpending(config.input_stream, config.consumer_group)
