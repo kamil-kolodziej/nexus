@@ -11,6 +11,7 @@ import os
 import traceback
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
@@ -312,6 +313,31 @@ class TestRSSNormalization:
         event = adapter._normalize_entry(entry)
         assert event is not None
         assert event.payload["body_summary"] == "Before after"
+
+    async def test_invalid_url_event_not_emitted(
+        self, adapter: NewsAdapter, events: list[MarketEvent]
+    ) -> None:
+        event = MarketEvent(
+            source="test-rss:news",
+            asset=None,
+            timestamp=datetime.now(UTC),
+            event_type=EventType.NEWS_ARTICLE,
+            payload={
+                "headline": "h",
+                "body_summary": "",
+                "url": "not-a-url",
+                "source_name": "test-rss",
+                "published_at": datetime.now(UTC).isoformat(),
+                "related_assets": [],
+            },
+        )
+
+        emitted = await adapter._emit_event(event)
+
+        assert emitted is False
+        assert events == []
+        assert adapter._malformed_count == 1
+        assert adapter._event_count == 0
 
 
 def _make_rss_session(

@@ -11,6 +11,7 @@ import inspect
 import json
 import sys
 import time
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import ccxt
@@ -247,6 +248,73 @@ class TestCandleNormalization:
         watched_timeframe = a._exchange.watch_ohlcv.call_args.args[1]
         assert len(events) == 1
         assert events[0].payload["timeframe"] == watched_timeframe
+
+
+def _tick_event(**overrides: float) -> MarketEvent:
+    payload: dict[str, object] = {"bid": 1.0, "ask": 2.0, "last": 1.0, "volume_24h": 3.0}
+    return MarketEvent(
+        source="binance:exchange",
+        asset="BTC/USDT",
+        timestamp=datetime.now(UTC),
+        event_type=EventType.TICK,
+        payload=payload | overrides,
+    )
+
+
+class TestContractValidity:
+    @pytest.mark.parametrize(
+        "event",
+        [
+            pytest.param(_tick_event(bid=2.0, ask=1.0), id="tick-ask-below-bid"),
+            pytest.param(_tick_event(volume_24h=float("nan")), id="tick-nan-volume"),
+            pytest.param(
+                MarketEvent(
+                    source="binance:exchange",
+                    asset="BTC/USDT",
+                    timestamp=datetime.now(UTC),
+                    event_type=EventType.CANDLE,
+                    payload={
+                        "open": 5.0,
+                        "high": 1.0,
+                        "low": 9.0,
+                        "close": 5.0,
+                        "volume": 1.0,
+                        "timeframe": "1m",
+                    },
+                ),
+                id="candle-high-below-low",
+            ),
+            pytest.param(
+                MarketEvent(
+                    source="binance:exchange",
+                    asset="BTC/USDT",
+                    timestamp=datetime.now(UTC),
+                    event_type=EventType.TRADE,
+                    payload={"trade_id": "1", "price": 1.0, "amount": 1.0, "side": "hold"},
+                ),
+                id="trade-unknown-side",
+            ),
+        ],
+    )
+    async def test_invalid_payload_not_emitted(
+        self, adapter: ExchangeAdapter, event: MarketEvent
+    ) -> None:
+        emitted = await adapter._emit_event(event)
+
+        assert emitted is False
+        assert adapter._captured_events == []  # type: ignore[attr-defined]
+        assert adapter._malformed_count == 1
+        assert adapter._event_count == 0
+
+    async def test_valid_event_is_emitted_and_counted(self, adapter: ExchangeAdapter) -> None:
+        event = _tick_event()
+
+        emitted = await adapter._emit_event(event)
+
+        assert emitted is True
+        assert adapter._captured_events == [event]  # type: ignore[attr-defined]
+        assert adapter._event_count == 1
+        assert adapter._malformed_count == 0
 
 
 class TestReadOnlyAccess:

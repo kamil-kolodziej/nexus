@@ -8,9 +8,20 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
+import structlog
 from nexus_common.schemas.enums import AdapterStatus
 from nexus_common.schemas.health_alert import AdapterHealth, HealthAlert
 from nexus_common.schemas.market_event import MarketEvent
+from pydantic import ValidationError
+
+_logger = structlog.get_logger()
+
+
+def _first_error(exc: ValueError) -> str:
+    """Short reason of a failed validation, without the payload."""
+    if isinstance(exc, ValidationError):
+        return str(exc.errors()[0]["msg"])
+    return str(exc)
 
 
 class BaseAdapter(abc.ABC):
@@ -69,13 +80,25 @@ class BaseAdapter(abc.ABC):
         """Mark that a malformed event was dropped."""
         self._malformed_count += 1
 
-    async def _emit_event(self, event: MarketEvent) -> None:
-        """Record and forward an event to the registered callback."""
+    async def _emit_event(self, event: MarketEvent) -> bool:
+        """Validate, count and forward an event. Returns False if it was dropped as malformed."""
+        try:
+            event.validated_payload()
+        except ValueError as exc:  # pydantic.ValidationError is a ValueError
+            self.record_malformed()
+            _logger.debug(
+                "payload_validation_failed",
+                adapter_id=self._adapter_id,
+                event_type=event.event_type,
+                error=_first_error(exc),
+            )
+            return False
         self.record_event()
         if self._event_callback:
             result = self._event_callback(event)
             if asyncio.iscoroutine(result):
                 await result
+        return True
 
     @abc.abstractmethod
     async def connect(self) -> None:
