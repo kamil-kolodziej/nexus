@@ -8,7 +8,7 @@ from pathlib import Path
 import pydantic
 import pytest
 from nexus_ingestion.adapters.exchange_adapter import ExchangeAdapter
-from nexus_ingestion.config import IngestionConfig, NewsSourceConfig
+from nexus_ingestion.config import IngestionConfig, NewsSourceConfig, NewsSourceType
 from structlog.testing import capture_logs
 
 # Fixture covering every TOML-mappable field with non-default values.
@@ -486,3 +486,9 @@ def test_section_that_is_not_a_table_warns(
 def test_restart_reset_after_must_be_positive(value: float) -> None:
     with pytest.raises(pydantic.ValidationError, match="greater than 0"):
         IngestionConfig(restart_reset_after=value)
+
+
+def test_news_source_type_is_str_enum() -> None:
+    assert isinstance(NewsSourceType.RSS, str)
+    assert NewsSourceType("rss") is NewsSourceType.RSS
+    assert str(NewsSourceType.RSS) == "rss"

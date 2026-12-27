@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from enum import Enum
+import tomllib
+from enum import StrEnum
 from typing import Annotated, Any, Literal, Self
 from urllib.parse import urlsplit
 
@@ -18,11 +19,6 @@ from pydantic import (
     model_validator,
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
-    import tomli as tomllib  # type: ignore[no-redef]
 
 logger = structlog.get_logger()
 
@@ -72,7 +68,7 @@ _TOML_FIELDS: dict[str, dict[str, str]] = {
 _TOML_CREDENTIAL_KEYS = frozenset({"api_key", "api_secret"})
 
 
-class NewsSourceType(str, Enum):
+class NewsSourceType(StrEnum):
     """Supported news source types."""
 
     RSS = "rss"
