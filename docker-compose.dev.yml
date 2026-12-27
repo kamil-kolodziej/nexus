@@ -28,6 +28,8 @@ services:
       interval: 10s
       timeout: 5s
       retries: 3
+      # init.sql runs before TCP is open; a first start on a slow disk must not count as unhealthy
+      start_period: 60s
 
 volumes:
   redis-data:

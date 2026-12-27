@@ -74,7 +74,7 @@ def stack() -> Iterator[None]:
     try:
         try:
             # The timeout covers the build of both images; `--wait-timeout` only the start.
-            _compose("up", "-d", "--build", "--wait", "--wait-timeout", "180", timeout=900)
+            _compose("up", "-d", "--build", "--wait", "--wait-timeout", "180", timeout=600)
         except BaseException:
             _print_logs()
             raise

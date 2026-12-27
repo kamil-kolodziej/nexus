@@ -33,7 +33,7 @@ services:
     volumes: !override
       - ./tests/smoke/config.toml:/app/config.toml:ro
       - ./data:/app/data:ro
-    healthcheck: { interval: 2s, start_period: 0s, retries: 15 }
+    healthcheck: { interval: 2s, start_period: 1s, retries: 15 }
     restart: "no"
 networks:
   default:
