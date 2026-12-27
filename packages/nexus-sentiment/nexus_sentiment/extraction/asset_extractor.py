@@ -10,6 +10,22 @@ import yaml
 
 logger = structlog.get_logger()
 
+_QUOTING_HINT = "(YAML reads ON, NO, Y, 1 ... as booleans or numbers: put the value in quotes)"
+
+
+def _strings(canonical_id: str, values: object, kind: str) -> list[str]:
+    """The terms of one dictionary entry. Not coerced: ``ON`` would silently match "True"."""
+    if values is None:
+        return []
+    if not isinstance(values, list):
+        msg = f"{kind} of '{canonical_id}' must be a list"
+        raise ValueError(msg)
+    for value in values:
+        if not isinstance(value, str):
+            msg = f"{kind} of '{canonical_id}': {value!r} is not a string {_QUOTING_HINT}"
+            raise ValueError(msg)
+    return values
+
 
 class AssetExtractor:
     """Extracts asset and sector mentions from text using a versioned dictionary."""
@@ -41,34 +57,24 @@ class AssetExtractor:
             msg = "Asset dictionary must have a 'version' field"
             raise ValueError(msg)
 
-        # Compile asset alias patterns
-        assets = data.get("assets", {})
-        if isinstance(assets, dict):
-            for canonical_id, info in assets.items():
+        # (section, list of terms): assets and companies ("company:COIN") have aliases,
+        # sectors have keywords
+        for section, kind in (
+            ("assets", "aliases"),
+            ("sectors", "keywords"),
+            ("companies", "aliases"),
+        ):
+            entries = data.get(section, {})
+            if not isinstance(entries, dict):
+                continue
+            for canonical_id, info in entries.items():
+                if not isinstance(canonical_id, str):
+                    msg = f"id {canonical_id!r} in {section} is not a string {_QUOTING_HINT}"
+                    raise ValueError(msg)
                 if not isinstance(info, dict):
                     continue
-                for alias in info.get("aliases", []):
-                    pattern = re.compile(rf"\b{re.escape(alias)}\b", re.IGNORECASE)
-                    self._patterns.append((canonical_id, pattern))
-
-        # Compile sector keyword patterns
-        sectors = data.get("sectors", {})
-        if isinstance(sectors, dict):
-            for sector_tag, info in sectors.items():
-                if not isinstance(info, dict):
-                    continue
-                for keyword in info.get("keywords", []):
-                    pattern = re.compile(rf"\b{re.escape(keyword)}\b", re.IGNORECASE)
-                    self._patterns.append((sector_tag, pattern))
-
-        # Compile company alias patterns (canonical IDs like "company:COIN")
-        companies = data.get("companies", {})
-        if isinstance(companies, dict):
-            for canonical_id, info in companies.items():
-                if not isinstance(info, dict):
-                    continue
-                for alias in info.get("aliases", []):
-                    pattern = re.compile(rf"\b{re.escape(alias)}\b", re.IGNORECASE)
+                for term in _strings(canonical_id, info.get(kind, []), kind):
+                    pattern = re.compile(rf"\b{re.escape(term)}\b", re.IGNORECASE)
                     self._patterns.append((canonical_id, pattern))
 
         logger.info(

@@ -203,3 +203,59 @@ class TestAssetExtractorCompanies:
             assert extractor._patterns == []
         finally:
             os.unlink(path)
+
+
+class TestAssetExtractorValueTypes:
+    """Ids and terms must be strings; YAML reads unquoted ON, NO, 1 ... as something else."""
+
+    @staticmethod
+    def _write(tmp_path, body: str) -> str:
+        path = tmp_path / "dictionary.yaml"
+        path.write_text(f'version: "1.0.0"\n{body}')
+        return str(path)
+
+    @pytest.mark.parametrize(
+        ("section", "value", "shown"),
+        [("assets", "ON", "True"), ("assets", "1", "1"), ("companies", "NO", "False")],
+    )
+    def test_non_string_alias_raises_with_hint(self, tmp_path, section, value, shown):
+        path = self._write(tmp_path, f'{section}:\n  "company:ON":\n    aliases: [Semi, {value}]\n')
+
+        with pytest.raises(ValueError) as error:
+            AssetExtractor(path)
+
+        assert str(error.value) == (
+            f"aliases of 'company:ON': {shown} is not a string "
+            "(YAML reads ON, NO, Y, 1 ... as booleans or numbers: put the value in quotes)"
+        )
+
+    def test_null_aliases_is_empty(self, tmp_path):
+        path = self._write(
+            tmp_path, "assets:\n  X:\n    aliases:\n  BTC/USDT:\n    aliases: [Bitcoin]\n"
+        )
+
+        extractor = AssetExtractor(path)
+
+        assert extractor.extract("X and Bitcoin") == ["BTC/USDT"]
+
+    def test_non_string_keyword_raises(self, tmp_path):
+        path = self._write(tmp_path, 'sectors:\n  "sector:chips":\n    keywords: [ON]\n')
+
+        with pytest.raises(ValueError, match="keywords of 'sector:chips': True is not a string"):
+            AssetExtractor(path)
+
+    def test_scalar_instead_of_list_raises(self, tmp_path):
+        path = self._write(tmp_path, "assets:\n  BTC/USDT:\n    aliases: Bitcoin\n")
+
+        with pytest.raises(ValueError, match="aliases of 'BTC/USDT' must be a list"):
+            AssetExtractor(path)
+
+    @pytest.mark.parametrize(
+        ("section", "terms"),
+        [("assets", "aliases"), ("sectors", "keywords"), ("companies", "aliases")],
+    )
+    def test_non_string_id_raises_with_hint(self, tmp_path, section, terms):
+        path = self._write(tmp_path, f"{section}:\n  ON:\n    {terms}: [Semi]\n")
+
+        with pytest.raises(ValueError, match=rf"id True in {section} is not a string .*quotes"):
+            AssetExtractor(path)
