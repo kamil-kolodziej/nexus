@@ -1016,3 +1016,37 @@ async def test_poll_error_after_stop_is_silent(alerts: list) -> None:
 
     assert alerts == []
     assert adapter.health.error_count == 0
+
+
+def test_missing_title_reports_malformed_with_reason() -> None:
+    calls: list[tuple[str, str]] = []
+    adapter = NewsAdapter(
+        source_name="test-feed",
+        source_url="https://example.com/rss",
+        malformed_callback=lambda i, r: calls.append((i, r)),
+    )
+
+    assert adapter._normalize_entry(_make_rss_entry(title="")) is None
+
+    assert calls == [("test-feed:news", "missing_title")]
+
+
+@pytest.mark.parametrize(
+    ("entry", "reason"),
+    [
+        (_make_rss_entry(link=""), "missing_url"),
+        (_make_rss_entry(link="ftp://example.com/1"), "missing_url"),
+        (None, "missing_title"),
+        (MagicMock(title=123), "normalize_error"),
+    ],
+)
+def test_entry_drop_reasons(adapter: NewsAdapter, entry: object, reason: str) -> None:
+    assert adapter._normalize_entry(entry) is None
+
+    assert adapter.health.malformed_by_reason == {reason: 1}
+
+
+def test_entry_rejected_before_normalising_reports_missing_url(adapter: NewsAdapter) -> None:
+    adapter._reject_entry(_make_rss_entry(link=""))
+
+    assert adapter.health.malformed_by_reason == {"missing_url": 1}

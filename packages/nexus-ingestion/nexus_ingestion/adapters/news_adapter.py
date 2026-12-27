@@ -147,10 +147,12 @@ class NewsAdapter(BaseAdapter):
         max_feed_bytes: int = _DEFAULT_MAX_FEED_BYTES,
         event_callback: Callable[[MarketEvent], Any] | None = None,
         health_callback: Callable[[HealthAlert], Any] | None = None,
+        malformed_callback: Callable[[str, str], None] | None = None,
     ) -> None:
         super().__init__(
             adapter_id=f"{source_name}:news",
             adapter_type="news",
+            malformed_callback=malformed_callback,
         )
         self._source_name = source_name
         self._source_url = source_url
@@ -303,7 +305,7 @@ class NewsAdapter(BaseAdapter):
             if key in self._seen_urls:
                 return
             self._remember(key)
-        self.record_malformed()
+        self.record_malformed("missing_url")
         self._logger.debug("rss_entry_bad_link", source_name=self._source_name)
 
     @staticmethod
@@ -339,7 +341,7 @@ class NewsAdapter(BaseAdapter):
         try:
             headline = _clean_text(getattr(entry, "title", ""), _MAX_HEADLINE_CHARS)
             if not headline:
-                self.record_malformed()
+                self.record_malformed("missing_title")
                 return None
 
             summary = _clean_text(getattr(entry, "summary", ""), _MAX_SUMMARY_CHARS)
@@ -351,7 +353,7 @@ class NewsAdapter(BaseAdapter):
             if url is None:
                 url = self._resolve_link(entry)
             if url is None:
-                self.record_malformed()
+                self.record_malformed("missing_url")
                 return None
 
             # Parse published date
@@ -376,7 +378,7 @@ class NewsAdapter(BaseAdapter):
                 },
             )
         except Exception:
-            self.record_malformed()
+            self.record_malformed("normalize_error")
             self._logger.debug("normalize_rss_entry_failed", exc_info=True)
             return None
 
