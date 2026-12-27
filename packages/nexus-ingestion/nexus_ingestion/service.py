@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -44,7 +43,6 @@ class IngestionService:
         self._restart_handles: dict[str, asyncio.TimerHandle] = {}
         self._restart_tasks: dict[str, asyncio.Task[None]] = {}
         self._running = False
-        self._event_callback: Callable[[Any], Any] | None = None
 
         # Components wired during setup
         self._redis: Redis[Any] | None = None
@@ -59,10 +57,6 @@ class IngestionService:
         """Register an adapter for supervised execution."""
         self._adapters[adapter.adapter_id] = adapter
         self._restart_counts[adapter.adapter_id] = 0
-
-    def set_event_callback(self, callback: Callable[[Any], Any]) -> None:
-        """Set the callback invoked for each event produced by adapters."""
-        self._event_callback = callback
 
     def set_publishers(
         self,
@@ -186,12 +180,6 @@ class IngestionService:
                     message=(f"TimescaleDB queue full — event dropped for {event.source}"),
                 )
             )
-
-        # Call additional callback if set
-        if self._event_callback:
-            result = self._event_callback(event)
-            if asyncio.iscoroutine(result):
-                await result
 
     async def handle_health_alert(self, alert: HealthAlert) -> None:
         """Publish a health alert to the health events stream."""
