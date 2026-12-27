@@ -146,6 +146,19 @@ class _FakeRedis:
         return "1-0"
 
 
+_PAYLOADS: dict[EventType, dict[str, Any]] = {
+    EventType.TICK: {"bid": 100.0, "ask": 101.0, "last": 100.5, "volume_24h": 1.0},
+    EventType.NEWS_ARTICLE: {
+        "headline": "Bitcoin rallies",
+        "body_summary": "",
+        "url": "https://example.com/btc",
+        "source_name": "test",
+        "published_at": "2026-01-01T00:00:00+00:00",
+        "related_assets": [],
+    },
+}
+
+
 class _FakeExchangeAdapter(BaseAdapter):
     """Stands in for `ExchangeAdapter`: one tick, one article and one alert, then stays up."""
 
@@ -171,14 +184,14 @@ class _FakeExchangeAdapter(BaseAdapter):
         pass
 
     async def run(self) -> None:
-        for event_type in (EventType.TICK, EventType.NEWS_ARTICLE):
+        for event_type, payload in _PAYLOADS.items():
             await self._emit_event(
                 MarketEvent(
                     source=self.adapter_id,
                     asset="BTC/USDT",
                     timestamp=datetime.now(UTC),
                     event_type=event_type,
-                    payload={},
+                    payload=payload,
                 )
             )
         await self._health_callback(
