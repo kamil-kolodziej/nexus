@@ -23,7 +23,8 @@ services:
       - timescaledb-data:/var/lib/postgresql/data
       - ./docker/timescaledb/init.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U nexus"]
+      # Over TCP: while `init.sql` runs, the server listens on the Unix socket only.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U nexus"]
       interval: 10s
       timeout: 5s
       retries: 3
