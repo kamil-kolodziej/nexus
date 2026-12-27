@@ -153,6 +153,8 @@ class SentimentService:
             await self._timescale_writer.stop()
 
         await self._processor.close()
+        # Last: the alert above and the writer's alerts go through it
+        await self._redis.aclose()  # type: ignore[attr-defined]
         logger.info("sentiment_service_stopped")
 
     async def _wait_for_message_in_progress(self) -> None:

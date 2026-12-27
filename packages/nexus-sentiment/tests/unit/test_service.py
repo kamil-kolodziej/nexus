@@ -1380,3 +1380,21 @@ class TestSentimentServiceMalformedInput:
         assert [a.message for a in _alerts(svc)] == [
             "1 malformed news message(s) dropped, latest message_id bad-1"
         ]
+
+
+class TestSentimentServiceRedisClose:
+    """The Redis client is closed after everything that may still use it."""
+
+    async def test_stop_closes_redis(self):
+        order: list[str] = []
+        writer = MagicMock(start=AsyncMock())
+        writer.stop = AsyncMock(side_effect=lambda: order.append("writer"))
+        svc = _make_service(timescale_writer=writer)
+        svc._mock_proc.close = AsyncMock(side_effect=lambda: order.append("processor"))
+        svc._mock_redis.aclose = AsyncMock(side_effect=lambda: order.append("redis"))
+        await svc._process_message("bad-1", {"bad": "data"})
+        svc._mock_health_pub.publish = AsyncMock(side_effect=lambda _a: order.append("alert"))
+
+        await svc.stop()
+
+        assert order == ["alert", "writer", "processor", "redis"]
