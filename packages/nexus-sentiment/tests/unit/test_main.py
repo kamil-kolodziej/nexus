@@ -10,7 +10,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import httpx
 import pytest
@@ -250,6 +250,15 @@ async def test_capture_logs_still_works_after_run(monkeypatch: pytest.MonkeyPatc
     assert [entry["event"] for entry in logs] == ["probe"]
 
 
+async def test_repeated_signals_log_one_shutdown_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    infra = _Infrastructure(monkeypatch)
+
+    with patch.object(main, "logger") as logger:  # both handlers are called, one per signal
+        await _run_until_healthy_then_shut_down(monkeypatch, infra)
+
+    assert logger.info.call_args_list.count(call("shutdown_requested")) == 1
+
+
 def _loop_factories_of_main(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     """Call ``main()`` without running anything; return the loop factory it asked for."""
     factories: list[Any] = []
@@ -275,3 +284,26 @@ def test_main_falls_back_to_asyncio_without_uvloop(monkeypatch: pytest.MonkeyPat
     monkeypatch.setitem(sys.modules, "uvloop", None)  # makes `import uvloop` raise ImportError
 
     assert _loop_factories_of_main(monkeypatch) == [None]
+
+
+class _StopBeforeWiring(Exception):
+    """Ends ``run()`` at the first call after logging is set up."""
+
+
+def test_main_logs_the_event_loop_after_logging_is_configured(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NEXUS_CONFIG_FILE", raising=False)
+    calls = MagicMock()
+    monkeypatch.setattr(main, "configure_logging", calls.configure_logging)
+    monkeypatch.setattr(main, "logger", calls.logger)
+    monkeypatch.setattr(main, "_create_processor", MagicMock(side_effect=_StopBeforeWiring))
+
+    with pytest.raises(_StopBeforeWiring):
+        main.main()
+
+    assert calls.mock_calls[:2] == [
+        call.configure_logging(env="production"),
+        call.logger.info("uvloop_installed"),
+    ]

@@ -23,6 +23,8 @@ logger = structlog.get_logger()
 
 def _request_shutdown(stop_event: asyncio.Event) -> None:
     """Signal handler — sets the stop event to trigger graceful shutdown."""
+    if stop_event.is_set():
+        return  # uvicorn re-raises the signals it captured, so one SIGTERM arrives twice
     logger.info("shutdown_requested")
     stop_event.set()
 
@@ -49,10 +51,16 @@ def _create_processor(processor_type: str) -> BaseSentimentProcessor:
         sys.exit(1)
 
 
+def _log_event_loop() -> None:
+    on_uvloop = type(asyncio.get_running_loop()).__module__.startswith("uvloop")
+    logger.info("uvloop_installed" if on_uvloop else "uvloop_unavailable")
+
+
 async def run() -> None:
     """Main async entry point."""
     config = SentimentConfig()
     configure_logging(env=config.log_env)
+    _log_event_loop()
 
     # Create processor and load model
     processor = _create_processor(config.processor_type)
@@ -150,9 +158,8 @@ def main() -> None:
         import uvloop
 
         loop_factory = uvloop.new_event_loop
-        logger.info("uvloop_installed")
     except ImportError:
-        logger.info("uvloop_unavailable")
+        pass  # run() logs which loop is in use, once logging is configured
 
     try:
         asyncio.run(run(), loop_factory=loop_factory)
