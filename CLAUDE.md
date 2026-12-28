@@ -77,7 +77,7 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
 
 - **`MarketEvent`** (`nexus_common.schemas`) is the envelope for everything on the wire: `source`,
   `asset: str | None`, `timestamp` (naive values are taken as UTC, aware values are converted to UTC;
-  `HealthAlert.timestamp` likewise), `event_type: EventType`, `schema_version` (`X.Y.Z`),
+  `HealthAlert.timestamp` and `NewsArticle.published_at` likewise), `event_type: EventType`, `schema_version` (`X.Y.Z`),
   `payload: dict`. The envelope does **not** validate the payload: consumers call `event.validated_payload()` or
   `Model.model_validate(event.payload)`. Payload models enforce finite numbers (no `NaN` or `Infinity`); `Tick`
   ask ≥ bid > 0; `OrderBookUpdate` bids descending, asks ascending; `Candle` high/low bounds; `NewsArticle` http(s)
@@ -142,7 +142,7 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   Pitfalls), and a reply to `EXEC` that is lost after Redis applied it. In the second case the scores are in the
   output stream, but their TimescaleDB rows are never queued. Malformed messages (envelope, payload, or a schema
   major other than 1) are ACKed at once, counted and reported with at most one `MALFORMED_EVENT` alert per 60 s;
-  the alert is sent when its 60 s window ends, or on `stop()`. Messages are processed one at a time. `stop()` waits up to `shutdown_timeout` s for the message in progress; one that does not
+  the alert is sent when its 60 s window ends, or on `stop()`; if it cannot be published, the count carries over to the next window. Messages are processed one at a time. `stop()` waits up to `shutdown_timeout` s for the message in progress; one that does not
   finish stays pending. The TimescaleDB rows are queued after `EXEC` and are lost if the process dies before the
   writer flushes them. One replica is the supported setup.
 - **TimescaleDB**: the writer is `nexus_common.persistence.batch_writer.BatchWriter`; each service passes table,
@@ -164,7 +164,7 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   `NEXUS_INPUT_STREAM`). `active_assets` must not be empty.
 - **Secrets**: exchange keys only via `NEXUS_EXCHANGE_API_KEY` / `NEXUS_EXCHANGE_API_SECRET`, held as `SecretStr`;
   keys in TOML are ignored with a `toml_credentials_ignored` warning. Python never reads `.env`, only `docker compose`
-  does. The Redis URL and the database DSN are `SecretStr` too (`.get_secret_value()` where they are used). Redis URLs
+  does. The Redis URL and the database DSN are `SecretStr` too (`.get_secret_value()` where they are used); special characters in their passwords must be percent-encoded, or startup fails. Redis URLs
   are logged without credentials or query string. Log lines never contain a feed URL (it can carry an API token): log
   `source_name`, and for a failed fetch or parse the exception type and status, never its text (aiohttp quotes the URL
   in it). For the same reason `NewsSourceConfig.url` is left out of the `repr`, and relative entry links are resolved
