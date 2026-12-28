@@ -69,6 +69,8 @@ services:
       NEXUS_LOG_ENV: ${NEXUS_LOG_ENV:-production}
       NEXUS_CONFIG_FILE: /app/config.toml
       NEXUS_PROCESSOR_TYPE: ${NEXUS_PROCESSOR_TYPE:-vader}
+      # No value: passed only when set, so that renaming the news stream reaches both services
+      NEXUS_NEWS_EVENTS_STREAM:
     volumes:
       - ./config.toml:/app/config.toml:ro
       - ./data:/app/data:ro

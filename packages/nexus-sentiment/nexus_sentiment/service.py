@@ -40,15 +40,14 @@ def _truncate(text: str, max_chars: int) -> str:
 
     A cut word can match an asset that the full text does not mention ("sol" from "solar").
     """
-    # One character past the limit shows whether a word ends exactly there.
-    words = re.match(r"(.*\S)\s", text[: max_chars + 1], re.DOTALL)
-    if words:
-        return words.group(1)
-    # No whitespace to cut at: cut after the last non-word character. A single long word is cut
-    # where the limit falls.
-    cut = text[:max_chars]
-    parts = re.match(r".*\W", cut, re.DOTALL)
-    return (parts.group().rstrip() if parts else "") or cut
+    # Any non-word character is a safe place to cut: ``\b`` already matches there in the full text.
+    # One character past the limit shows whether a word ends exactly at the limit.
+    text = text.strip()
+    if len(text) <= max_chars:
+        return text
+    words = re.match(r".*\W", text[: max_chars + 1], re.DOTALL)
+    # A single word longer than the limit is cut where the limit falls
+    return (words.group()[:max_chars].rstrip() if words else "") or text[:max_chars]
 
 
 class SentimentService:

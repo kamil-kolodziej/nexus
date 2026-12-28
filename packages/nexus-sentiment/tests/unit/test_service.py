@@ -1427,3 +1427,17 @@ class TestSentimentServiceRedisClose:
         await svc.stop()
 
         assert order == ["writer", "processor", "alert", "redis"]
+
+
+def test_truncate_strips_leading_whitespace_before_measuring() -> None:
+    from nexus_sentiment.service import _truncate
+
+    assert _truncate(" " * 90 + "solar", 93) == "solar"
+
+
+def test_truncate_keeps_text_up_to_the_last_punctuation_without_spaces() -> None:
+    from nexus_sentiment.service import _truncate
+
+    text = "Bitcoin news. " + "价格上涨。" * 30
+
+    assert _truncate(text, 40) == "Bitcoin news. " + "价格上涨。" * 5
