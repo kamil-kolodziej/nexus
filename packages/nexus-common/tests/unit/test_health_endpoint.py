@@ -263,7 +263,7 @@ class TestHealthEndpointPort:
     async def test_ipv6_wildcard_does_not_take_the_ipv4_port(self) -> None:
         """Host "::" listens on IPv6 only, so an IPv4 listener on the port does not clash."""
         with socket.socket() as ipv4:
-            ipv4.bind(("0.0.0.0", 0))
+            ipv4.bind(("127.0.0.1", 0))  # the IPv6 wildcard would clash if it were dual-stack
             ipv4.listen()
             endpoint = HealthEndpoint("test-service", host="::", port=ipv4.getsockname()[1])
             try:

@@ -60,9 +60,7 @@ class TestSanitizeUrl:
     def test_url_with_username_and_password(self) -> None:
         url = "redis://user:pass@redis.example.com:6379/0"  # pragma: allowlist secret
         result = _sanitize_url(url)
-        assert "pass" not in result
-        assert "user" not in result
-        assert "redis.example.com" in result
+        assert result == "redis://redis.example.com:6379/0"
 
     def test_url_without_credentials_unchanged(self) -> None:
         result = _sanitize_url("redis://localhost:6379")

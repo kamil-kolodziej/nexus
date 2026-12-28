@@ -192,6 +192,9 @@ async def _run_until_healthy_then_shut_down(
                 except httpx.ConnectError:
                     await asyncio.sleep(0.05)
             while len(infra.redis.added) < 2:  # score, alert
+                if task.done():
+                    task.result()
+                    pytest.fail("run() returned without a shutdown signal")
                 await asyncio.sleep(0.01)
         assert set(handlers) == {signal.SIGTERM, signal.SIGINT}
         for callback, args in handlers.values():
