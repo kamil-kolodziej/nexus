@@ -94,3 +94,15 @@ class TestVaderProcessor:
         processor.analyze(text)
 
         assert time.perf_counter() - started < 1.0
+
+    @pytest.mark.parametrize("unit", ["\U0001f600 ", "\U0001f638"])
+    async def test_analyze_time_for_emoji_text_at_default_limit(self, processor, unit):
+        """VADER writes emoji out as words; a text full of them is still scored quickly."""
+        max_text_chars = SentimentConfig.model_fields["max_text_chars"].default
+        text = (unit * max_text_chars)[:max_text_chars]
+
+        started = time.perf_counter()
+        result = processor.analyze(text)
+
+        assert time.perf_counter() - started < 1.0
+        assert result.label == "positive"

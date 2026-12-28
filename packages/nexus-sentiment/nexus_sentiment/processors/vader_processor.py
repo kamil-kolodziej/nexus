@@ -2,11 +2,30 @@
 
 from __future__ import annotations
 
+from collections.abc import Container
 from importlib.metadata import version as _pkg_version
 
 from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
 
 from nexus_sentiment.processors.base import BaseSentimentProcessor, SentimentResult
+
+# VADER writes every emoji out as words before scoring, and its time grows with the square of the
+# number of words. Emoji after this many are not scored.
+_MAX_EMOJI = 20
+
+
+def _limit_emoji(text: str, emojis: Container[str]) -> str:
+    """Replace every emoji after the first ``_MAX_EMOJI`` with a space."""
+    count = 0
+    chars = []
+    # VADER looks emoji up one character at a time, so counting characters matches it.
+    for char in text:
+        if char in emojis:
+            count += 1
+            if count > _MAX_EMOJI:
+                char = " "
+        chars.append(char)
+    return "".join(chars)
 
 
 class VaderProcessor(BaseSentimentProcessor):
@@ -33,7 +52,7 @@ class VaderProcessor(BaseSentimentProcessor):
             msg = "VaderProcessor not loaded — call load() first"
             raise RuntimeError(msg)
 
-        scores = self._analyzer.polarity_scores(text)
+        scores = self._analyzer.polarity_scores(_limit_emoji(text, self._analyzer.emojis))
         compound = scores["compound"]
 
         if compound >= 0.05:
