@@ -117,3 +117,22 @@ def test_warn_owned_section_that_is_not_a_table(content: Any) -> None:
     assert logs == [
         {"event": "toml_section_not_a_table", "section": "exchange", "log_level": "warning"}
     ]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Xk9qLm2NpQr7StUv",
+        "redis://:hunter2@host",
+        "a" * 64,
+        "0f9d8c7b-6a5e-4d3c-2b1a-0f9e8d7c6b5a",
+    ],
+)
+def test_unknown_toml_name_that_may_be_a_secret_is_not_logged(name: str) -> None:
+    with capture_logs() as logs:
+        warn_unknown_toml_keys(
+            {"redis": {name: 1}, name: {}}, owned={"redis": {"url"}}, foreign_sections=()
+        )
+
+    assert [entry["event"] for entry in logs] == ["toml_unknown_key", "toml_unknown_section"]
+    assert name not in str(logs)

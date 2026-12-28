@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Annotated, Any
@@ -14,6 +15,9 @@ from pydantic import BeforeValidator
 from pydantic_settings import NoDecode
 
 logger = structlog.get_logger()
+
+# What a misspelled key looks like. Anything else (a key or token typed as a name) is not logged.
+_PLAIN_NAME_RE = re.compile(r"[a-z][a-z0-9_-]{0,29}")
 
 
 def parse_str_list(value: Any) -> Any:
@@ -73,6 +77,10 @@ def resolve_config_path() -> Path | None:
     return None
 
 
+def _loggable_name(name: str) -> str:
+    return name if _PLAIN_NAME_RE.fullmatch(name) else "<hidden>"
+
+
 def warn_unknown_toml_keys(
     raw: Mapping[str, Any],
     *,
@@ -88,11 +96,11 @@ def warn_unknown_toml_keys(
         if section in foreign_sections:
             continue
         if section not in owned:
-            logger.warning("toml_unknown_section", section=section)
+            logger.warning("toml_unknown_section", section=_loggable_name(section))
         elif not isinstance(content, Mapping):
             # The value is not logged: it can be a URL or a password.
             logger.warning("toml_section_not_a_table", section=section)
         else:
             for key in content:
                 if key not in owned[section]:
-                    logger.warning("toml_unknown_key", section=section, key=key)
+                    logger.warning("toml_unknown_key", section=section, key=_loggable_name(key))
