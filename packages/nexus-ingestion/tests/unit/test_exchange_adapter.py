@@ -11,11 +11,13 @@ import inspect
 import json
 import sys
 import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import ccxt
 import pytest
+import structlog
 from nexus_common.schemas.enums import AdapterStatus, EventType
 from nexus_common.schemas.health_alert import HealthAlert
 from nexus_common.schemas.market_event import MarketEvent
@@ -893,6 +895,25 @@ class TestReconnectionStateTransitions:
         sleep.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_cancelled_error_from_a_consumer_does_not_end_the_stream(self) -> None:
+        events: list[MarketEvent] = []
+
+        def cancelled_once(event: MarketEvent) -> None:
+            events.append(event)
+            if len(events) == 1:
+                raise asyncio.CancelledError
+
+        adapter = ExchangeAdapter("binance", event_callback=cancelled_once)
+        adapter._exchange = self._exchange_with_ticks(adapter, 2)
+        adapter._running = True
+
+        await adapter._watch_ticker("BTC/USDT")
+
+        assert len(events) == 2
+        assert adapter._error_count == 1
+        assert adapter._stream_reconnect_attempts == {}  # the exchange stream itself works
+
+    @pytest.mark.asyncio
     async def test_failing_recovery_alert_does_not_end_the_stream(self) -> None:
         events: list[MarketEvent] = []
 
@@ -1087,8 +1108,9 @@ class TestRun:
 
         created_tasks: list[str] = []
 
-        async def _stop_after_start() -> None:
-            adapter._running = False
+        async def cancelled_by_stop(*args: object) -> None:
+            await adapter.stop()
+            raise asyncio.CancelledError
 
         import asyncio
         from unittest.mock import patch as _patch
@@ -1105,11 +1127,11 @@ class TestRun:
         with _patch("asyncio.create_task", side_effect=fake_create_task):
             # stop adapter after first iteration to avoid infinite loops
             adapter._running = True
-            # Cancel all watch methods immediately
-            adapter._exchange.watch_ticker.side_effect = asyncio.CancelledError
-            adapter._exchange.watch_order_book.side_effect = asyncio.CancelledError
-            adapter._exchange.watch_trades.side_effect = asyncio.CancelledError
-            adapter._exchange.watch_ohlcv.side_effect = asyncio.CancelledError
+            # Stop the adapter from the first call of every watch method
+            adapter._exchange.watch_ticker.side_effect = cancelled_by_stop
+            adapter._exchange.watch_order_book.side_effect = cancelled_by_stop
+            adapter._exchange.watch_trades.side_effect = cancelled_by_stop
+            adapter._exchange.watch_ohlcv.side_effect = cancelled_by_stop
             await adapter.run()
 
         # 4 streams x 2 assets = 8 tasks
@@ -1297,6 +1319,67 @@ class TestRun:
         assert [a.alert_type for a in alerts] == ["ADAPTER_RECONNECTING"]
         assert adapter.health.error_count == 4
 
+    @staticmethod
+    def _exchange_on_ccxt_client(calls: list[str]) -> MagicMock:
+        """Watch calls that wait on a real ccxt client, whose close() cancels them."""
+        from ccxt.async_support.base.ws.client import Client
+
+        client = Client("wss://example.invalid", *[lambda *args: None] * 4)
+
+        def watch(method: str) -> Callable[..., Awaitable[object]]:
+            async def fetch(*args: object) -> object:
+                calls.append(method)
+                return await client.future(method)
+
+            return fetch
+
+        methods = ("watch_ticker", "watch_order_book", "watch_trades", "watch_ohlcv")
+        return MagicMock(close=client.close, **{method: watch(method) for method in methods})
+
+    @pytest.mark.asyncio
+    async def test_streams_cancelled_by_the_exchange_are_counted_and_retried(self) -> None:
+        alerts: list[HealthAlert] = []
+        calls: list[str] = []
+        adapter = ExchangeAdapter("binance", sandbox=True, health_callback=alerts.append)
+        adapter._exchange = self._exchange_on_ccxt_client(calls)
+        adapter.status = AdapterStatus.CONNECTED  # as after a first update
+
+        with patch.object(adapter, "_get_reconnect_delay", return_value=0.0):
+            runner = asyncio.create_task(adapter.run())
+            await asyncio.sleep(0.01)
+            await adapter._exchange.close()  # ccxt does this itself, e.g. without a book snapshot
+            await asyncio.sleep(0.01)
+            still_running = not runner.done()
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+
+        assert still_running
+        assert calls == ["watch_ticker", "watch_order_book", "watch_trades", "watch_ohlcv"] * 2
+        assert adapter.health.error_count == 4
+        assert adapter.status == AdapterStatus.RECONNECTING
+        assert [a.alert_type for a in alerts] == ["ADAPTER_RECONNECTING"]
+
+    @pytest.mark.asyncio
+    async def test_streams_cancelled_by_stop_end_silently(self) -> None:
+        alerts: list[HealthAlert] = []
+        calls: list[str] = []
+        adapter = ExchangeAdapter("binance", sandbox=True, health_callback=alerts.append)
+        adapter._exchange = self._exchange_on_ccxt_client(calls)
+        adapter.status = AdapterStatus.CONNECTED  # as after a first update
+
+        with capture_logs() as logs:
+            adapter._logger = structlog.get_logger()
+            runner = asyncio.create_task(adapter.run())
+            await asyncio.sleep(0.01)
+            await adapter.stop()
+            await asyncio.wait_for(runner, timeout=0.5)
+
+        assert len(calls) == 4  # nothing is retried
+        assert adapter.health.error_count == 0
+        assert adapter.status == AdapterStatus.CONNECTED
+        assert alerts == []
+        assert logs == []
+
 
 class TestWatchLoops:
     """Test the _watch_* loops for event emission, CancelledError exit, and error handling."""
@@ -1333,14 +1416,24 @@ class TestWatchLoops:
         assert len(adapter._captured_events) == 1  # type: ignore[attr-defined]
 
     @pytest.mark.asyncio
-    async def test_watch_ticker_cancelled_error_exits(self) -> None:
-        import asyncio
-
+    @pytest.mark.parametrize(
+        "method", ["watch_ticker", "watch_order_book", "watch_trades", "watch_ohlcv"]
+    )
+    async def test_cancelled_watch_task_exits_silently(self, method: str) -> None:
         adapter = self._make_running_adapter()
-        adapter._exchange = AsyncMock()
-        adapter._exchange.watch_ticker.side_effect = asyncio.CancelledError
+        never_set = asyncio.Event()
+
+        async def block(*args: object) -> None:
+            await never_set.wait()
+
+        adapter._exchange = MagicMock(**{method: block})
+        task = asyncio.create_task(getattr(adapter, f"_{method}")("BTC/USDT"))
+        await asyncio.sleep(0)
+        task.cancel()
         # Must exit cleanly, not propagate
-        await adapter._watch_ticker("BTC/USDT")
+        await asyncio.wait_for(task, timeout=0.5)
+
+        assert adapter.health.error_count == 0
 
     @pytest.mark.asyncio
     async def test_watch_ticker_exception_calls_handle_error(self) -> None:
@@ -1362,15 +1455,6 @@ class TestWatchLoops:
         assert adapter._error_count >= 1
 
     @pytest.mark.asyncio
-    async def test_watch_order_book_cancelled_error_exits(self) -> None:
-        import asyncio
-
-        adapter = self._make_running_adapter()
-        adapter._exchange = AsyncMock()
-        adapter._exchange.watch_order_book.side_effect = asyncio.CancelledError
-        await adapter._watch_order_book("BTC/USDT")
-
-    @pytest.mark.asyncio
     async def test_watch_trades_emits_multiple_events(self) -> None:
         adapter = self._make_running_adapter()
         ts_ms = int(time.time() * 1000)
@@ -1389,15 +1473,6 @@ class TestWatchLoops:
         assert len(adapter._captured_events) == 2  # type: ignore[attr-defined]
 
     @pytest.mark.asyncio
-    async def test_watch_trades_cancelled_error_exits(self) -> None:
-        import asyncio
-
-        adapter = self._make_running_adapter()
-        adapter._exchange = AsyncMock()
-        adapter._exchange.watch_trades.side_effect = asyncio.CancelledError
-        await adapter._watch_trades("BTC/USDT")
-
-    @pytest.mark.asyncio
     async def test_watch_ohlcv_emits_candle_events(self) -> None:
         adapter = self._make_running_adapter()
         ts_ms = int(time.time() * 1000)
@@ -1411,15 +1486,6 @@ class TestWatchLoops:
         adapter._exchange.watch_ohlcv = fake_watch_ohlcv
         await adapter._watch_ohlcv("BTC/USDT")
         assert len(adapter._captured_events) == 1  # type: ignore[attr-defined]
-
-    @pytest.mark.asyncio
-    async def test_watch_ohlcv_cancelled_error_exits(self) -> None:
-        import asyncio
-
-        adapter = self._make_running_adapter()
-        adapter._exchange = AsyncMock()
-        adapter._exchange.watch_ohlcv.side_effect = asyncio.CancelledError
-        await adapter._watch_ohlcv("BTC/USDT")
 
     @pytest.mark.asyncio
     async def test_watch_ticker_transitions_to_connected_when_reconnecting(self) -> None:

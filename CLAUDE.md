@@ -107,8 +107,9 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   Adapters ignore the fetch and watch errors caused by `stop()`.
   `asyncio.gather(..., return_exceptions=True)` is used only on shutdown.
 - **Exchange adapter status**: `ExchangeAdapter` counts consecutive failures per stream (`<method>:<asset>`). Any
-  exception from a `watch_*` call counts and sets that stream's backoff; a success clears the count; an error while
-  processing an update does not count. The status is derived: `DOWN` when a stream reaches `max_reconnect_attempts`,
+  exception from a `watch_*` call counts and sets that stream's backoff, also a `CancelledError` that ccxt causes by
+  closing a connection itself (a watch loop ends only when its own task is cancelled or the adapter is stopping); a
+  success clears the count; an error while processing an update does not count. The status is derived: `DOWN` when a stream reaches `max_reconnect_attempts`,
   `RECONNECTING` while any stream fails or nothing has been received yet, otherwise `CONNECTED`. A quiet stream is not
   a failure. Alerts are sent only when the status changes; the first `CONNECTED` after `connect()` is silent unless an
   earlier alert is still open.

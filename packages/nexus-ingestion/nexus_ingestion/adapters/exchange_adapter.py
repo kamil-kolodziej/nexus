@@ -181,21 +181,28 @@ class ExchangeAdapter(BaseAdapter):
         fetch: Callable[[], Awaitable[Any]],
         handle: Callable[[Any], Awaitable[None]],
     ) -> None:
-        """Watch one stream until the adapter stops; only errors of `fetch` count against it."""
+        """Watch one stream until the adapter stops; only errors of `fetch` count against it.
+
+        A CancelledError ends the loop only when this service cancelled the task or is stopping.
+        """
         while self._running:
             try:
                 data = await fetch()
-            except asyncio.CancelledError:
-                break
+            except asyncio.CancelledError as exc:
+                if self._is_ending():
+                    break
+                # ccxt cancels its pending futures when it closes a connection itself.
+                await self._handle_watch_error(method, asset, exc)
+                continue
             except Exception as exc:
                 await self._handle_watch_error(method, asset, exc)
                 continue
             try:
                 await self._mark_stream_ok(f"{method}:{asset}")
                 await handle(data)
-            except asyncio.CancelledError:
-                break
-            except Exception:
+            except (Exception, asyncio.CancelledError) as exc:
+                if isinstance(exc, asyncio.CancelledError) and self._is_ending():
+                    break
                 # Our own or a downstream failure: the exchange stream itself works.
                 if self._stopping:
                     continue
@@ -203,6 +210,11 @@ class ExchangeAdapter(BaseAdapter):
                 self._logger.error(
                     "watch_event_processing_failed", method=method, asset=asset, exc_info=True
                 )
+
+    def _is_ending(self) -> bool:
+        """Whether a CancelledError in the current watch task comes from this service."""
+        task = asyncio.current_task()
+        return self._stopping or (task is not None and task.cancelling() > 0)
 
     async def _watch_ticker(self, asset: str) -> None:
         """Watch ticker (best bid/ask) for an asset."""
@@ -431,7 +443,7 @@ class ExchangeAdapter(BaseAdapter):
         else:
             self.record_malformed(problem)
 
-    async def _handle_watch_error(self, method: str, asset: str, error: Exception) -> None:
+    async def _handle_watch_error(self, method: str, asset: str, error: BaseException) -> None:
         """Handle errors from watch methods with health alert emission."""
         if self._stopping:
             return
