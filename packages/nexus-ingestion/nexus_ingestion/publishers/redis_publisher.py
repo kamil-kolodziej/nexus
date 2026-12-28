@@ -19,6 +19,13 @@ if TYPE_CHECKING:
     from redis.asyncio import Redis
 
 _OVERFLOW_LOG_INTERVAL = 60.0  # seconds between two redis_buffer_overflow lines of one outage
+# Error replies that sending the command again cannot change. Every other failure is retried.
+_PERMANENT_ERRORS = ("WRONGTYPE",)
+
+
+def _is_refusal(result: object) -> bool:
+    """True for the reply to a command that Redis will never accept."""
+    return isinstance(result, Exception) and str(result).startswith(_PERMANENT_ERRORS)
 
 
 class RedisPublisher:
@@ -30,6 +37,9 @@ class RedisPublisher:
     except that concurrent calls racing the start of an outage may be buffered in another order.
     When the buffer is full the oldest events are dropped, which is logged, counted and reported
     by one alert after recovery.
+    A command that Redis will never accept (the key is not a stream) is dropped, so that it does
+    not block the backlog. Each drain that drops events this way logs their number; one alert is
+    sent until Redis accepts an event again.
     Delivery is at-least-once: a chunk whose reply was lost is sent again.
 
     flush_interval: seconds between two drain attempts of the background task.
@@ -64,6 +74,9 @@ class RedisPublisher:
         self._dropped_since_log = 0
         self._overflow_logged_at: float | None = None
         self._dropped_since_recovery = 0
+        self._refused_total = 0
+        self._refusing = False  # Redis refused a command and has accepted none since
+        self._refusal_to_alert: str | None = None  # error of the refusal not yet alerted
         self._health_callback = health_callback
         self._alert_adapter_id = alert_adapter_id or f"redis-publisher:{stream}"
         self._connected = True
@@ -155,6 +168,7 @@ class RedisPublisher:
                     self._buffer_append(fields)
                     return None
                 self._connected = True
+                self._refusing = False
                 return cast(str, entry_id)
         except asyncio.CancelledError:
             self._buffer_append(fields)  # stop() sends the backlog after the callers are cancelled
@@ -163,15 +177,16 @@ class RedisPublisher:
     async def flush(self) -> int:
         """Send the backlog in chunks, oldest first, and stop at the first failure.
 
-        A chunk leaves the buffer only after its pipeline succeeded, so a lost reply makes the
-        next flush send it again (at-least-once). Once the buffer is empty, one alert reports the
-        events dropped during the outage.
+        A command leaves the buffer once Redis accepted or refused it, so a lost reply makes the
+        next flush send the whole chunk again (at-least-once). Refused events are reported by one
+        alert; once the buffer is empty, another reports the events dropped by overflow.
 
         Returns the number of events still buffered.
         """
         remaining = await self._drain()
+        # Outside the lock: publish() must not wait for an alert.
+        await self._report_refused()
         if not remaining:
-            # Outside the lock: publish() must not wait for the alert.
             await self._report_dropped()
         return remaining
 
@@ -185,7 +200,7 @@ class RedisPublisher:
                     async with self._redis.pipeline(transaction=False) as pipe:
                         for fields in chunk:
                             pipe.xadd(self._stream, fields, maxlen=self._maxlen, approximate=True)
-                        await pipe.execute()
+                        results = await pipe.execute(raise_on_error=False)
                 except Exception as exc:
                     self._connected = False
                     self._logger.warning(
@@ -193,10 +208,32 @@ class RedisPublisher:
                     )
                     return len(self._buffer)
                 else:
+                    refused = [result for result in results if _is_refusal(result)]
+                    failed = {
+                        index: result
+                        for index, result in enumerate(results)
+                        if isinstance(result, Exception) and not _is_refusal(result)
+                    }
+                    evicted = self._evicted_in_flight  # the first ones of the chunk
                     for _ in range(self._in_flight):
                         self._buffer.popleft()
-                    self._evicted_in_flight = 0  # delivered, so not lost
-                    flushed += len(chunk)
+                    # Only the failed commands stay, at the head, unless overflow evicted them.
+                    self._buffer.extendleft(chunk[i] for i in reversed(failed) if i >= evicted)
+                    self._evicted_in_flight = sum(i < evicted for i in failed)  # these are lost
+                    accepted = len(chunk) - len(refused) - len(failed)
+                    flushed += accepted
+                    if refused:
+                        self._record_refused(len(refused), str(refused[0]))
+                    elif accepted:
+                        self._refusing = False
+                    if failed:
+                        self._connected = False
+                        self._logger.warning(
+                            "redis_flush_failed",
+                            buffered=len(self._buffer),
+                            error=str(next(iter(failed.values()))),
+                        )
+                        return len(self._buffer)
                 finally:
                     self._in_flight = 0
                     if self._evicted_in_flight:
@@ -211,30 +248,68 @@ class RedisPublisher:
                 )
             return 0
 
+    def _record_refused(self, count: int, error: str) -> None:
+        """Count and log events that Redis refused; the first of an episode is also alerted."""
+        self._connected = False
+        self._refused_total += count
+        self._logger.error(
+            "redis_events_refused", count=count, refused_total=self._refused_total, error=error
+        )
+        if not self._refusing:
+            self._refusing = True
+            self._refusal_to_alert = error
+
+    async def _report_refused(self) -> None:
+        """Send the alert for a new episode of refused events."""
+        error, self._refusal_to_alert = self._refusal_to_alert, None
+        if error is None:
+            return
+        try:
+            await self._send_alert(
+                "REDIS_PUBLISH_REFUSED",
+                f"Events are being dropped because Redis refuses them: {error}",
+                "redis_refused_alert_failed",
+            )
+        except asyncio.CancelledError:
+            self._refusal_to_alert = error  # stop() flushes again and sends the alert
+            raise
+
     async def _report_dropped(self) -> None:
         """Send one alert for the events dropped since the last recovery."""
         dropped, self._dropped_since_recovery = self._dropped_since_recovery, 0
-        if not dropped or not self._health_callback:
+        if not dropped:
+            return
+        try:
+            await self._send_alert(
+                "REDIS_BUFFER_OVERFLOW",
+                f"{dropped} events were dropped while Redis was unreachable "
+                f"(buffer limit {self._buffer_max})",
+                "redis_overflow_alert_failed",
+                dropped=dropped,
+            )
+        except asyncio.CancelledError:
+            self._dropped_since_recovery += dropped  # stop() flushes again and sends the alert
+            raise
+
+    async def _send_alert(
+        self, alert_type: str, message: str, failed_event: str, **context: object
+    ) -> None:
+        """Hand an alert to the health callback; its failure is logged as `failed_event`."""
+        if not self._health_callback:
             return
         alert = HealthAlert(
-            alert_type="REDIS_BUFFER_OVERFLOW",
+            alert_type=alert_type,
             adapter_id=self._alert_adapter_id,
             severity=Severity.HIGH,
             timestamp=datetime.now(UTC),
-            message=(
-                f"{dropped} events were dropped while Redis was unreachable "
-                f"(buffer limit {self._buffer_max})"
-            ),
+            message=message,
         )
         try:
             result = self._health_callback(alert)
             if asyncio.iscoroutine(result):
                 await result
-        except asyncio.CancelledError:
-            self._dropped_since_recovery += dropped  # stop() flushes again and sends the alert
-            raise
         except Exception:
-            self._logger.error("redis_overflow_alert_failed", dropped=dropped, exc_info=True)
+            self._logger.error(failed_event, exc_info=True, **context)
 
     def _buffer_append(self, fields: dict[str, str]) -> None:
         """Add an event to the backlog; when it is full, the oldest event is dropped."""

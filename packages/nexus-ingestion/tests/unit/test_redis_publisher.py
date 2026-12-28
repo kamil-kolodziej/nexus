@@ -15,6 +15,9 @@ import structlog
 from nexus_common.schemas.enums import Severity
 from nexus_common.schemas.health_alert import HealthAlert
 from nexus_ingestion.publishers.redis_publisher import RedisPublisher
+from redis.exceptions import ResponseError
+
+_WRONGTYPE = "WRONGTYPE Operation against a key holding the wrong kind of value"
 
 
 def _fields(n: int = 0) -> dict[str, str]:
@@ -47,6 +50,7 @@ class _FakeRedis:
 
     A pipeline sends all its commands in one `execute()`, which fails when Redis is down or when
     its number is in `failing_executes` (counted from 1). `on_execute` runs while it is in flight.
+    A command whose payload is in `errors` gets that error reply and is not stored.
     """
 
     def __init__(self) -> None:
@@ -55,6 +59,7 @@ class _FakeRedis:
         self.chunk_sizes: list[int] = []  # commands of every execute(), failed ones included
         self.failing_executes: set[int] = set()
         self.on_execute: Callable[[], Awaitable[None]] | None = None
+        self.errors: dict[str, str] = {}
 
     @property
     def payloads(self) -> list[str]:
@@ -63,6 +68,8 @@ class _FakeRedis:
     async def xadd(self, stream: str, fields: dict[str, str], **kwargs: object) -> str:
         if not self.up:
             raise ConnectionError("Redis down")
+        if error := self.errors.get(fields["payload"]):
+            raise ResponseError(error)
         self.entries.append(fields)
         return f"{len(self.entries)}-0"
 
@@ -85,14 +92,22 @@ class _FakePipeline:
         self._commands.append(fields)
         return self
 
-    async def execute(self) -> list[str]:
+    async def execute(self, raise_on_error: bool = True) -> list[str | ResponseError]:
         self._redis.chunk_sizes.append(len(self._commands))
         number = len(self._redis.chunk_sizes)
         if self._redis.on_execute:
             await self._redis.on_execute()
         if not self._redis.up or number in self._redis.failing_executes:
             raise ConnectionError("Redis down")
-        return [await self._redis.xadd("", fields) for fields in self._commands]
+        results: list[str | ResponseError] = []
+        for fields in self._commands:
+            try:
+                results.append(await self._redis.xadd("", fields))
+            except ResponseError as error:
+                results.append(error)
+        if raise_on_error and (failed := [r for r in results if isinstance(r, ResponseError)]):
+            raise failed[0]
+        return results
 
 
 class TestPublish:
@@ -546,6 +561,125 @@ class TestAlerts:
 
         assert len(messages) == 2
         assert messages[1].startswith("3 events were dropped")
+
+
+async def _buffered(redis: _FakeRedis, count: int, **kwargs: object) -> RedisPublisher:
+    """A publisher with `count` events taken while Redis was down; Redis is up again."""
+    redis.up = False
+    pub = RedisPublisher(redis, "test:stream", **kwargs)  # type: ignore[arg-type]
+    for i in range(count):
+        await pub.publish(_fields(i))
+    redis.up = True
+    return pub
+
+
+class TestRefusedCommands:
+    """A command that Redis will never accept is dropped, so it does not block the backlog."""
+
+    @pytest.mark.asyncio
+    async def test_refused_command_is_dropped_and_the_others_are_sent_once(self) -> None:
+        redis = _FakeRedis()
+        alerts = AsyncMock()
+        pub = await _buffered(redis, 5, drain_chunk=3, health_callback=alerts)
+        redis.errors = {'{"bid": 101}': _WRONGTYPE}
+
+        with structlog.testing.capture_logs() as logs:
+            assert await pub.flush() == 0
+
+        assert redis.payloads == [f'{{"bid": {100 + i}}}' for i in (0, 2, 3, 4)]
+        refused = [e for e in logs if e["event"] == "redis_events_refused"]
+        assert [(e["log_level"], e["count"], e["error"]) for e in refused] == [
+            ("error", 1, _WRONGTYPE)
+        ]
+        alerts.assert_awaited_once()
+        alert = alerts.await_args.args[0]
+        assert alert.alert_type == "REDIS_PUBLISH_REFUSED"
+        assert alert.adapter_id == "redis-publisher:test:stream"
+        assert alert.severity == Severity.HIGH
+        assert alert.message.endswith(_WRONGTYPE)
+
+    @pytest.mark.asyncio
+    async def test_temporarily_failed_command_stays_and_the_others_are_not_sent_again(
+        self,
+    ) -> None:
+        redis = _FakeRedis()
+        pub = await _buffered(redis, 4, drain_chunk=3)
+        redis.errors = {'{"bid": 101}': "OOM command not allowed when used memory > 'maxmemory'."}
+
+        assert await pub.flush() == 2  # the failed one and the chunk that was not sent
+        assert redis.payloads == ['{"bid": 100}', '{"bid": 102}']
+        assert pub.connected is False
+
+        redis.errors = {}
+        assert await pub.flush() == 0
+        assert redis.payloads == [f'{{"bid": {100 + i}}}' for i in (0, 2, 1, 3)]
+        assert pub.dropped_total == 0
+
+    @pytest.mark.parametrize(
+        ("error", "dropped"), [("OOM out of memory", 1), (_WRONGTYPE, 0)], ids=["kept", "refused"]
+    )
+    @pytest.mark.asyncio
+    async def test_overflow_counts_a_failed_command_it_evicted(
+        self, error: str, dropped: int
+    ) -> None:
+        redis = _FakeRedis()
+        pub = await _buffered(redis, 2, buffer_max=2)
+        redis.errors = {'{"bid": 100}': error}
+
+        async def publish_one_more() -> None:
+            redis.on_execute = None
+            await pub.publish(_fields(2))  # evicts the oldest one, which is in flight
+
+        redis.on_execute = publish_one_more
+        await pub.flush()
+        redis.errors = {}
+        await pub.flush()
+
+        assert redis.payloads == ['{"bid": 101}', '{"bid": 102}']
+        assert pub.dropped_total == dropped
+
+    @pytest.mark.asyncio
+    async def test_one_alert_until_redis_accepts_events_again(self) -> None:
+        redis = _FakeRedis()
+        redis.up = True
+        redis.errors = {f'{{"bid": {100 + i}}}': _WRONGTYPE for i in range(2)}
+        alerts = AsyncMock()
+        pub = RedisPublisher(redis, "test:stream", health_callback=alerts)
+
+        for i in range(2):
+            await pub.publish(_fields(i))
+            await pub.flush()
+
+        assert pub.buffer_size == 0
+        assert pub.connected is False
+        assert alerts.await_count == 1
+
+        assert await pub.publish(_fields(2)) is not None
+        await pub.publish(_fields(0))
+        await pub.flush()
+        assert alerts.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_alert_cancelled_by_stop_is_sent_by_the_final_flush(self) -> None:
+        redis = _FakeRedis()
+        never_set = asyncio.Event()
+        alert_types: list[str] = []
+
+        async def hang_once(alert: HealthAlert) -> None:
+            alert_types.append(alert.alert_type)
+            if len(alert_types) == 1:
+                await never_set.wait()
+
+        pub = await _buffered(redis, 1, flush_interval=0.01, health_callback=hang_once)
+        redis.errors = {'{"bid": 100}': _WRONGTYPE}
+        await pub.start()
+        async with asyncio.timeout(1):
+            while not alert_types:
+                await asyncio.sleep(0.01)
+
+        await pub.stop()
+
+        assert alert_types == ["REDIS_PUBLISH_REFUSED"] * 2
 
 
 class TestStop:
