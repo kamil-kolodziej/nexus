@@ -67,7 +67,7 @@ flush_interval = 5.0                   # TimescaleDB flush interval (seconds)
 health_host = "127.0.0.1"
 health_port = 8081                     # 8081 to avoid conflict with ingestion on 8080
 max_fan_out = 50                       # max assets per article fan-out
-max_text_chars = 4000                  # characters of headline + summary given to the model; longer text is cut
+max_text_chars = 4000                  # characters of headline + summary given to the model; longer text is cut between words
 # log_env = "production"              # Override via NEXUS_LOG_ENV
 
 [supervisor]

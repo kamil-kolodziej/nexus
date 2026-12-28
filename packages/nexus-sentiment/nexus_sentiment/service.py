@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -32,6 +33,22 @@ logger = structlog.get_logger()
 SUPPORTED_NEWS_SCHEMA_MAJOR = 1
 # Seconds over which dropped messages are collected into one alert
 MALFORMED_ALERT_INTERVAL = 60.0
+
+
+def _truncate(text: str, max_chars: int) -> str:
+    """Cut ``text`` to at most ``max_chars`` characters without keeping part of a word.
+
+    A cut word can match an asset that the full text does not mention ("sol" from "solar").
+    """
+    # One character past the limit shows whether a word ends exactly there.
+    words = re.match(r"(.*\S)\s", text[: max_chars + 1], re.DOTALL)
+    if words:
+        return words.group(1)
+    # No whitespace to cut at: cut after the last non-word character. A single long word is cut
+    # where the limit falls.
+    cut = text[:max_chars]
+    parts = re.match(r".*\W", cut, re.DOTALL)
+    return (parts.group().rstrip() if parts else "") or cut
 
 
 class SentimentService:
@@ -264,7 +281,7 @@ class SentimentService:
                 original_chars=len(combined_text),
                 max_chars=self._config.max_text_chars,
             )
-            combined_text = combined_text[: self._config.max_text_chars].rstrip()
+            combined_text = _truncate(combined_text, self._config.max_text_chars)
 
         # Edge case: empty text
         if not combined_text.strip():

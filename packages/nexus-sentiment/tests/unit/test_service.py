@@ -15,6 +15,7 @@ import pytest
 import structlog
 from nexus_common.schemas.enums import EventType
 from nexus_common.schemas.market_event import MarketEvent, NewsArticle
+from nexus_sentiment.extraction.asset_extractor import AssetExtractor
 from nexus_sentiment.publishers.score_publisher import ScorePublishError
 from nexus_sentiment.service import SentimentService
 from structlog.testing import capture_logs
@@ -915,6 +916,34 @@ class TestSentimentServiceTextLimit:
 
         await svc._process_message("msg-1", fields)
 
+        [payload] = _published_payloads(svc._mock_pub)
+        assert payload["asset"] is None
+
+    @pytest.mark.parametrize(
+        ("headline", "limit", "analyzed"),
+        [
+            # the limit falls inside "solar": the whole word is left out
+            ("x" * 90 + " solar panels", 94, "x" * 90),
+            # the limit falls right after a word: it is kept
+            ("x" * 90 + " sun panels", 94, "x" * 90 + " sun"),
+            # no whitespace to cut at: the part of the last word is left out
+            ("x" * 96 + "-solar", 100, "x" * 96 + "-"),
+        ],
+    )
+    async def test_truncation_does_not_create_an_asset_match(
+        self, tmp_path, headline, limit, analyzed
+    ):
+        dictionary = tmp_path / "dictionary.yaml"
+        dictionary.write_text('version: "1.0.0"\nassets:\n  ETH/USDT:\n    aliases: [sol]\n')
+        svc = _make_service(
+            asset_extractor=AssetExtractor(str(dictionary)),
+            config_overrides={"max_text_chars": limit},
+        )
+        fields = _make_news_event(headline=headline, body_summary="", related_assets=[])
+
+        await svc._process_message("msg-1", fields)
+
+        assert svc._mock_proc.analyze.call_args.args[0] == analyzed
         [payload] = _published_payloads(svc._mock_pub)
         assert payload["asset"] is None
 
