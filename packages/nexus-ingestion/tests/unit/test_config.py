@@ -176,6 +176,16 @@ def test_repr_hides_dsn_and_redis_url(tmp_path: Path, monkeypatch: pytest.Monkey
     assert "topsecret" not in text
 
 
+def test_repr_does_not_show_news_feed_urls() -> None:
+    url = "https://u:pw@news.example/rss?apikey=ABC123"  # pragma: allowlist secret
+    config = IngestionConfig(news_sources=[{"name": "a", "url": url}])
+
+    for text in (repr(config), str(config), repr(config.news_sources[0])):
+        assert "news.example" not in text
+        assert "ABC123" not in text
+    assert config.news_sources[0].url == url
+
+
 def test_explicit_missing_config_file_raises(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

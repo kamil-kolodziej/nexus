@@ -260,6 +260,26 @@ class TestRSSNormalization:
         assert event.payload["url"] == expected
 
     @pytest.mark.parametrize(
+        ("link", "expected"),
+        [
+            ("#item-1", "https://news.example:8443/rss#item-1"),
+            ("/a/1", "https://news.example:8443/a/1"),
+            ("a/1", "https://news.example:8443/a/1"),
+            ("?page=2", "https://news.example:8443/rss?page=2"),
+            # What the entry link carries itself is kept.
+            ("https://other.example/a?apikey=own", "https://other.example/a?apikey=own"),
+        ],
+    )
+    def test_link_does_not_inherit_the_feed_secrets(self, link: str, expected: str) -> None:
+        feed_url = "https://u:pw@news.example:8443/rss?apikey=ABC123"  # pragma: allowlist secret
+        adapter = NewsAdapter(source_name="test-rss", source_url=feed_url)
+
+        event = adapter._normalize_entry(_make_rss_entry(link=link))
+
+        assert event is not None
+        assert event.payload["url"] == expected
+
+    @pytest.mark.parametrize(
         "link",
         ["feed:abc", "ftp://example.com/a", "javascript:alert(1)", "mailto:a@example.com"],
     )

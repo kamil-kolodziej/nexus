@@ -85,7 +85,7 @@ class NewsSourceConfig(BaseModel):
 
     name: _NonBlankStr
     type: NewsSourceType = NewsSourceType.RSS
-    url: _NonBlankStr
+    url: _NonBlankStr = Field(repr=False)  # can carry credentials or an API token
 
     @field_validator("url")
     @classmethod

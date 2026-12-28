@@ -11,7 +11,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import aiohttp
 import feedparser
@@ -71,6 +71,15 @@ def _error_fields(exc: Exception) -> dict[str, Any]:
     if status:
         fields["status"] = status
     return fields
+
+
+def _link_base(feed_url: str) -> str:
+    """The base for relative entry links: the feed URL without what can hold its secrets.
+
+    User info and query are dropped, so no article URL inherits them.
+    """
+    parts = urlsplit(feed_url)
+    return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
 
 
 def _xml_char_ok(cp: int) -> bool:
@@ -156,6 +165,7 @@ class NewsAdapter(BaseAdapter):
         )
         self._source_name = source_name
         self._source_url = source_url
+        self._link_base = _link_base(source_url)
         self._source_type = source_type
         self._poll_interval = poll_interval
         self._max_feed_bytes = max_feed_bytes
@@ -325,7 +335,7 @@ class NewsAdapter(BaseAdapter):
         if not link or _CONTROL_OR_SPACE_RE.search(link):
             return None
         try:
-            url = urljoin(self._source_url, link)
+            url = urljoin(self._link_base, link)
             parts = urlsplit(url)
         except ValueError:
             return None

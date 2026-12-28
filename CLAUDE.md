@@ -160,7 +160,8 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   does. The Redis URL and the database DSN are `SecretStr` too (`.get_secret_value()` where they are used). Redis URLs
   are logged without credentials or query string. Log lines never contain a feed URL (it can carry an API token): log
   `source_name`, and for a failed fetch or parse the exception type and status, never its text (aiohttp quotes the URL
-  in it). Mark deliberate dev credentials `# pragma: allowlist secret` (detect-secrets, `.secrets.baseline`).
+  in it). For the same reason `NewsSourceConfig.url` is left out of the `repr`, and relative entry links are resolved
+  against the feed URL without its user info and query. Mark deliberate dev credentials `# pragma: allowlist secret` (detect-secrets, `.secrets.baseline`).
 - **Tests** per package: `tests/unit/` (mocked), `tests/contract/` (syrupy), `tests/integration/` (testcontainers
   starts its own containers; the compose stack is not needed). `tests/pipeline/` in the repository root runs both
   services together: RSS document → Redis → score → TimescaleDB. TimescaleDB tests take the `schema_dsn` fixture of
