@@ -507,15 +507,19 @@ class SentimentService:
             return
         if not force and time.monotonic() - self._malformed_window_start < MALFORMED_ALERT_INTERVAL:
             return
-        message = (
-            f"{self._malformed_unreported} malformed news message(s) dropped, "
-            f"latest message_id {self._malformed_last_id}"
-        )
+        count = self._malformed_unreported
+        latest = self._malformed_last_id
+        message = f"{count} malformed news message(s) dropped, latest message_id {latest}"
         # Reset before the await: the consumer loop and the sweep both get here
         self._malformed_unreported = 0
-        await self._emit_health_alert("MALFORMED_EVENT", Severity.LOW, message)
+        if await self._emit_health_alert("MALFORMED_EVENT", Severity.LOW, message) is None:
+            # Not published: report these with the next alert, one window from now
+            self._malformed_unreported += count
+            self._malformed_window_start = time.monotonic()
 
-    async def _emit_health_alert(self, alert_type: str, severity: Severity, message: str) -> None:
+    async def _emit_health_alert(
+        self, alert_type: str, severity: Severity, message: str
+    ) -> str | None:
         """Emit a health alert via HealthPublisher."""
         alert = HealthAlert(
             alert_type=alert_type,
@@ -524,7 +528,7 @@ class SentimentService:
             timestamp=datetime.now(UTC),
             message=message,
         )
-        await self._health_publisher.publish(alert)
+        return await self._health_publisher.publish(alert)
 
     def _get_health(self) -> dict[str, Any]:
         """Return RFC-shaped health body."""

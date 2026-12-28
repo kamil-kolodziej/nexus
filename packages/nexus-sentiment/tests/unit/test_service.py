@@ -1399,6 +1399,23 @@ class TestSentimentServiceMalformedInput:
             "1 malformed news message(s) dropped, latest message_id bad-1"
         ]
 
+    async def test_count_is_kept_when_the_alert_cannot_be_published(self, monkeypatch):
+        clock = _Clock(monkeypatch)
+        svc = _make_service()
+        svc._mock_health_pub.publish.side_effect = [None, "1-0"]  # None: the XADD failed
+
+        await svc._process_message("bad-1", {"bad": "data"})
+        clock.now += 60
+        await _run_consumer_once(svc)
+        await svc._process_message("bad-2", {"bad": "data"})
+        clock.now += 60
+        await _run_consumer_once(svc)
+
+        assert [a.message for a in _alerts(svc)] == [
+            "1 malformed news message(s) dropped, latest message_id bad-1",
+            "2 malformed news message(s) dropped, latest message_id bad-2",
+        ]
+
     async def test_stop_reports_messages_not_yet_alerted(self, monkeypatch):
         _Clock(monkeypatch)
         svc = _make_service()
