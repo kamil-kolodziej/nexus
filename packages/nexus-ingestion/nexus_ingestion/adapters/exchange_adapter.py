@@ -299,9 +299,14 @@ class ExchangeAdapter(BaseAdapter):
                 self.record_malformed("empty_book")
                 return None
 
-            ts, problem = self._check_timestamp(ob.get("timestamp"))
+            # A book built from the REST snapshot alone (binance spot) has no exchange time:
+            # the receive time stands for it.
+            ts_ms = ob.get("timestamp")
+            if ts_ms is None:
+                ts_ms = time.time() * 1000
+            ts, problem = self._check_timestamp(ts_ms)
             if ts is None:
-                self._drop_for_timestamp(str(problem), ob.get("timestamp"))
+                self._drop_for_timestamp(str(problem), ts_ms)
                 return None
 
             return MarketEvent(

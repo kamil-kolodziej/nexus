@@ -11,7 +11,7 @@ import inspect
 import json
 import sys
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import ccxt
@@ -938,11 +938,16 @@ class TestAdapterDownFloodGuard:
 
 
 class TestOrderBookTimestamp:
-    def test_missing_timestamp_returns_none(self, adapter: ExchangeAdapter) -> None:
+    def test_missing_timestamp_takes_the_receive_time(self, adapter: ExchangeAdapter) -> None:
+        """binance spot: a book built from the REST snapshot alone has no timestamp."""
         ob = {"bids": [[67234.50, 1.5]], "asks": [[67235.10, 0.8]], "timestamp": None}
+        before = datetime.now(UTC)
+
         event = adapter._normalize_order_book("BTC/USDT", ob)
-        assert event is None
-        assert adapter._malformed_count == 1
+
+        assert event is not None
+        assert before - timedelta(seconds=1) <= event.timestamp <= datetime.now(UTC)
+        assert adapter._malformed_count == 0
 
     def test_stale_timestamp_returns_none(self, adapter: ExchangeAdapter) -> None:
         old_ts_ms = int((time.time() - 300) * 1000)  # 5 minutes ago, outside 120s tolerance
@@ -1686,7 +1691,6 @@ class TestDropReporting:
             ("_normalize_candle", [0, None, 1.0, 1.0, 1.0, 1.0], "non_positive_value"),
             ("_normalize_candle", [0, 1.0, 0, 1.0, 1.0, 1.0], "non_positive_value"),
             ("_normalize_tick", {"bid": 1.0, "ask": 1.1, "last": 1.0}, "missing_timestamp"),
-            ("_normalize_order_book", {"bids": [[1.0, 1.0]]}, "missing_timestamp"),
             (
                 "_normalize_trade",
                 {"price": 1.0, "amount": 1.0, "side": "buy", "timestamp": 9999999999999999},

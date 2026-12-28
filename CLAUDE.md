@@ -186,6 +186,7 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
 - `ExchangeAdapter` drops any event whose timestamp is more than `timestamp_tolerance` s from now. Such events are
   counted as stale, not malformed, and logged at WARNING (rate-limited).
   Candles get an extra 60 s into the past, because their timestamp is the start of the interval.
+  An order book without a timestamp (binance spot, straight after the REST snapshot) gets the receive time.
 - `init.sql` runs only on an empty TimescaleDB volume. Integration tests run `docker/timescaledb/init.sql`.
 - The smoke test has its own `tests/smoke/config.toml`; a new required setting must be added there too.
 - Both services share the `NEXUS_` prefix and field names (`health_port`, `redis_url`, `batch_size`, `log_env`, ...);
