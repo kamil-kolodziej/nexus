@@ -8,7 +8,12 @@ from typing import Annotated, Any, Literal, Self
 from urllib.parse import urlsplit
 
 import structlog
-from nexus_common.config import StrList, resolve_config_path, warn_unknown_toml_keys
+from nexus_common.config import (
+    StrList,
+    check_url_encoding,
+    resolve_config_path,
+    warn_unknown_toml_keys,
+)
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -158,6 +163,12 @@ class IngestionConfig(BaseSettings):
     restart_backoff_max: float = Field(default=60.0, gt=0, allow_inf_nan=False)
     # Seconds of running without a crash after which the next crash starts a new attempt count.
     restart_reset_after: float = Field(default=600.0, gt=0, allow_inf_nan=False)
+
+    @field_validator("redis_url", "timescaledb_dsn")
+    @classmethod
+    def _check_urls(cls, value: SecretStr) -> SecretStr:
+        check_url_encoding(value.get_secret_value())
+        return value
 
     @field_validator("news_sources")
     @classmethod

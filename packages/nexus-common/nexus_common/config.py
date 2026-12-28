@@ -7,6 +7,7 @@ import os
 from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import urlsplit
 
 import structlog
 from pydantic import BeforeValidator
@@ -29,6 +30,29 @@ def parse_str_list(value: Any) -> Any:
 
 # NoDecode stops pydantic-settings from JSON-decoding the env value before our validator.
 StrList = Annotated[list[str], NoDecode, BeforeValidator(parse_str_list)]
+
+
+def check_url_encoding(url: str) -> None:
+    """Reject a URL with an unescaped special character in its user name or password.
+
+    The client libraries fail on such a URL with an error that quotes the start of the password,
+    so the URL is checked here and the message never repeats any part of it.
+    """
+    message = (
+        "not a usable URL: percent-encode special characters in the user name and password "
+        "(%2F for /, %23 for #, %3F for ?)"
+    )
+    try:
+        parts = urlsplit(url)
+        # A PostgreSQL DSN can list several hosts, separated by commas
+        for host in parts.netloc.rpartition("@")[2].split(","):
+            _ = urlsplit(f"//{host}").port  # raises on a port that is not a number up to 65535
+    except ValueError:
+        raise ValueError(message) from None
+    # A "/", "#" or "?" ends the host part early and leaves the "@" behind it
+    before_at, at, _rest = parts.query.partition("@")
+    if "@" in parts.path + parts.fragment or (at and "=" not in before_at):
+        raise ValueError(message)
 
 
 def resolve_config_path() -> Path | None:

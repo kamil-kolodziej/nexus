@@ -440,3 +440,22 @@ def test_toml_all_sections_map_correctly(monkeypatch):
     assert c.health_host == "0.0.0.0"
     assert c.health_port == 9091
     assert c.log_env == "development"
+
+
+@pytest.mark.parametrize(
+    ("variable", "url"),
+    [
+        ("NEXUS_REDIS_URL", "redis://:s3cr/etpw@host"),
+        ("NEXUS_TIMESCALEDB_DSN", "postgresql://nexus:s3cr#etpw@host/db"),
+    ],
+)
+def test_unescaped_password_fails_without_quoting_it(monkeypatch, tmp_path, variable, url):
+    from nexus_sentiment.config import SentimentConfig
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(variable, url)
+
+    with pytest.raises(ValueError, match="percent-encode") as exc_info:
+        SentimentConfig()
+
+    assert "s3cr" not in str(exc_info.value)

@@ -502,3 +502,58 @@ def test_news_source_type_is_str_enum() -> None:
     assert isinstance(NewsSourceType.RSS, str)
     assert NewsSourceType("rss") is NewsSourceType.RSS
     assert str(NewsSourceType.RSS) == "rss"
+
+
+@pytest.mark.parametrize(
+    ("variable", "url"),
+    [
+        ("NEXUS_REDIS_URL", "redis://:s3cr/etpw@host:6379"),
+        ("NEXUS_REDIS_URL", "redis://:s3cr#etpw@host"),
+        ("NEXUS_REDIS_URL", "redis://:s3cr?etpw@host"),
+        ("NEXUS_REDIS_URL", "redis://:1234/s3cr@host"),
+        ("NEXUS_REDIS_URL", "redis://:1234?s3cr@host"),
+        ("NEXUS_REDIS_URL", "redis://:s3cr[etpw@host"),
+        ("NEXUS_TIMESCALEDB_DSN", "postgresql://nexus:s3cr/etpw@host/db"),
+        ("NEXUS_TIMESCALEDB_DSN", "postgresql://nexus:s3cr#etpw@host:5432/db"),
+    ],
+)
+def test_unescaped_password_fails_without_quoting_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str, url: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NEXUS_CONFIG_FILE", raising=False)
+    monkeypatch.setenv(variable, url)
+
+    with pytest.raises(ValueError, match="percent-encode") as exc_info:
+        IngestionConfig()
+
+    text = "".join(traceback.format_exception(exc_info.value))
+    assert "s3cr" not in text
+    assert "1234" not in text
+
+
+@pytest.mark.parametrize(
+    ("variable", "url"),
+    [
+        ("NEXUS_REDIS_URL", "redis://:s3cr%2Fet%23pw@host:6379/0"),
+        ("NEXUS_REDIS_URL", "redis://user:p@ss@[::1]:6379"),
+        ("NEXUS_REDIS_URL", "redis://host:6379/0?password=p@ss"),
+        ("NEXUS_REDIS_URL", "unix:///var/run/redis.sock"),
+        (
+            "NEXUS_TIMESCALEDB_DSN",
+            "postgresql://u:pw@h1:5432,h2:5433/db",  # pragma: allowlist secret
+        ),
+        (
+            "NEXUS_TIMESCALEDB_DSN",
+            "postgresql:///db?host=/var/run/postgresql",  # pragma: allowlist secret
+        ),
+    ],
+)
+def test_usable_urls_are_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str, url: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NEXUS_CONFIG_FILE", raising=False)
+    monkeypatch.setenv(variable, url)
+
+    IngestionConfig()

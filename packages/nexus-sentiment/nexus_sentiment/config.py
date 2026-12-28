@@ -6,8 +6,13 @@ import tomllib
 from typing import Any, Literal
 
 import structlog
-from nexus_common.config import StrList, resolve_config_path, warn_unknown_toml_keys
-from pydantic import Field, SecretStr
+from nexus_common.config import (
+    StrList,
+    check_url_encoding,
+    resolve_config_path,
+    warn_unknown_toml_keys,
+)
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = structlog.get_logger()
@@ -109,6 +114,12 @@ class SentimentConfig(BaseSettings):
     health_host: str = "127.0.0.1"
     health_port: int = Field(default=8081, ge=1, le=65535)
     log_env: Literal["production", "development"] = "production"
+
+    @field_validator("redis_url", "timescaledb_dsn")
+    @classmethod
+    def _check_urls(cls, value: SecretStr) -> SecretStr:
+        check_url_encoding(value.get_secret_value())
+        return value
 
     @property
     def redis_socket_timeout(self) -> float:
