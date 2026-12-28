@@ -71,6 +71,7 @@ class ExchangeAdapter(BaseAdapter):
 
         exchange_class = getattr(ccxtpro, self._exchange_id, None)
         if exchange_class is None:
+            self._logger.error("unsupported_exchange", exchange_id=self._exchange_id)
             msg = f"Unsupported exchange: {self._exchange_id}"
             raise ValueError(msg)
 
@@ -171,8 +172,8 @@ class ExchangeAdapter(BaseAdapter):
         if self._exchange:
             try:
                 await self._exchange.close()
-            except Exception:
-                self._logger.warning("exchange_close_error", exc_info=True)
+            except Exception as exc:
+                self._logger.warning("exchange_close_error", error_type=type(exc).__name__)
 
     async def _watch_stream(
         self,
@@ -186,16 +187,20 @@ class ExchangeAdapter(BaseAdapter):
         A CancelledError ends the loop only when this service cancelled the task or is stopping.
         """
         while self._running:
+            # A failure is handled after leaving the `except` block: an error raised while sending
+            # the alert would otherwise be chained to this one, and its traceback would quote it.
+            failure: BaseException | None = None
             try:
                 data = await fetch()
             except asyncio.CancelledError as exc:
                 if self._is_ending():
                     break
                 # ccxt cancels its pending futures when it closes a connection itself.
-                await self._handle_watch_error(method, asset, exc)
-                continue
+                failure = exc
             except Exception as exc:
-                await self._handle_watch_error(method, asset, exc)
+                failure = exc
+            if failure is not None:
+                await self._handle_watch_error(method, asset, failure)
                 continue
             try:
                 await self._mark_stream_ok(f"{method}:{asset}")
@@ -448,7 +453,10 @@ class ExchangeAdapter(BaseAdapter):
         if self._stopping:
             return
         self.record_error()
-        self._logger.warning("watch_error", method=method, asset=asset, error=str(error))
+        # Only the type: the text of an exchange error can quote a signed request URL.
+        self._logger.warning(
+            "watch_error", method=method, asset=asset, error_type=type(error).__name__
+        )
 
         # Every exception counts: a wrong symbol or a rejected key must escalate too.
         key = f"{method}:{asset}"

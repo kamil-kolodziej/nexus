@@ -162,7 +162,10 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   are logged without credentials or query string. Log lines never contain a feed URL (it can carry an API token): log
   `source_name`, and for a failed fetch or parse the exception type and status, never its text (aiohttp quotes the URL
   in it). For the same reason `NewsSourceConfig.url` is left out of the `repr`, and relative entry links are resolved
-  against the feed URL without its user info and query. Mark deliberate dev credentials `# pragma: allowlist secret` (detect-secrets, `.secrets.baseline`).
+  against the feed URL without its user info and query. The same holds for an exchange or adapter failure: log
+  `error_type`, never the text or `exc_info`, because ccxt quotes the signed request URL. Handle such an error after
+  leaving its `except` block: an exception raised inside it is chained to the first one, and its traceback quotes both.
+  Mark deliberate dev credentials `# pragma: allowlist secret` (detect-secrets, `.secrets.baseline`).
 - **Tests** per package: `tests/unit/` (mocked), `tests/contract/` (syrupy), `tests/integration/` (testcontainers
   starts its own containers; the compose stack is not needed). `tests/pipeline/` in the repository root runs both
   services together: RSS document → Redis → score → TimescaleDB. TimescaleDB tests take the `schema_dsn` fixture of

@@ -235,7 +235,8 @@ class IngestionService:
 
         exc = task.exception()
         if exc is not None:
-            logger.error("adapter_failed", adapter_id=adapter_id, error=str(exc), exc_info=exc)
+            # Only the type: the text of an exchange error can quote a signed request URL.
+            logger.error("adapter_failed", adapter_id=adapter_id, error_type=type(exc).__name__)
         else:
             # Nobody asked the adapter to stop, so returning is a failure too.
             logger.warning("adapter_completed_unexpectedly", adapter_id=adapter_id)
@@ -293,8 +294,7 @@ class IngestionService:
             logger.error(
                 "adapter_restart_error",
                 adapter_id=adapter_id,
-                error=str(exc),
-                exc_info=exc,
+                error_type=type(exc).__name__,
             )
 
     async def _restart_adapter_async(self, adapter_id: str, adapter: BaseAdapter) -> None:
@@ -302,9 +302,11 @@ class IngestionService:
         logger.info("adapter_restarting", adapter_id=adapter_id)
         try:
             await adapter.stop()
-        except Exception:
+        except Exception as exc:
             logger.warning(
-                "adapter_stop_error_before_restart", adapter_id=adapter_id, exc_info=True
+                "adapter_stop_error_before_restart",
+                adapter_id=adapter_id,
+                error_type=type(exc).__name__,
             )
         if self._running:
             self._start_adapter_task(adapter_id, adapter)
@@ -331,8 +333,12 @@ class IngestionService:
         for adapter in self._adapters.values():
             try:
                 await adapter.stop()
-            except Exception:
-                logger.warning("adapter_stop_error", adapter_id=adapter.adapter_id, exc_info=True)
+            except Exception as exc:
+                logger.warning(
+                    "adapter_stop_error",
+                    adapter_id=adapter.adapter_id,
+                    error_type=type(exc).__name__,
+                )
 
         # Cancel all tasks
         for task in self._tasks.values():

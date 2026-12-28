@@ -6,6 +6,8 @@ import asyncio
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import ccxt
+import structlog
 from nexus_common.schemas.enums import EventType
 from nexus_common.schemas.health_alert import HealthAlert
 from nexus_common.schemas.market_event import MarketEvent
@@ -13,6 +15,7 @@ from nexus_ingestion.adapters.exchange_adapter import ExchangeAdapter
 from nexus_ingestion.config import IngestionConfig
 from nexus_ingestion.monitoring.gap_detector import GapDetector
 from nexus_ingestion.service import IngestionService
+from structlog.testing import capture_logs
 
 
 def _make_config(**kwargs) -> IngestionConfig:
@@ -510,6 +513,54 @@ class TestRestartTaskExceptionLogged:
         with patch("nexus_ingestion.service.logger") as mock_logger:
             service._on_restart_done("test:exchange", mock_task)
             mock_logger.error.assert_not_called()
+
+
+class TestAdapterErrorTextNotLogged:
+    """The text and the traceback of an exchange error can quote a signed request URL."""
+
+    @staticmethod
+    def _error() -> Exception:
+        return ccxt.NetworkError(
+            "binance GET https://api.example/v3/listenKey?signature=ABC123"
+        )  # pragma: allowlist secret
+
+    async def test_failed_adapter_names_the_exception_type_not_its_text(self) -> None:
+        with capture_logs(processors=[structlog.processors.format_exc_info]) as logs:
+            service = IngestionService(_make_config(restart_backoff_base=0.001))
+            adapter = _make_adapter()
+            adapter.run.side_effect = self._error()
+            adapter.stop.side_effect = self._error()
+            service.register_adapter(adapter)
+            await service.start()
+            await asyncio.sleep(0.05)
+            await service.stop()
+
+        error_types = {r["event"]: r.get("error_type") for r in logs if r["log_level"] != "info"}
+        assert error_types == {
+            "adapter_failed": "NetworkError",
+            "adapter_stop_error_before_restart": "NetworkError",
+            "adapter_max_restarts_exceeded": None,
+            "adapter_stop_error": "NetworkError",
+        }
+        assert "ABC123" not in str(logs)
+
+    async def test_failed_restart_names_the_exception_type_not_its_text(self) -> None:
+        async def fail() -> None:
+            raise self._error()
+
+        task = asyncio.create_task(fail())
+        await asyncio.wait([task])
+        with capture_logs(processors=[structlog.processors.format_exc_info]) as logs:
+            IngestionService(_make_config())._on_restart_done("test:exchange", task)
+
+        assert logs == [
+            {
+                "event": "adapter_restart_error",
+                "log_level": "error",
+                "adapter_id": "test:exchange",
+                "error_type": "NetworkError",
+            }
+        ]
 
 
 async def test_adapter_malformed_reaches_gap_detector() -> None:

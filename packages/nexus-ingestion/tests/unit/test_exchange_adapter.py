@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 import ccxt
 import pytest
 import structlog
+from nexus_common.health_publisher import HealthPublisher
 from nexus_common.schemas.enums import AdapterStatus, EventType
 from nexus_common.schemas.health_alert import HealthAlert
 from nexus_common.schemas.market_event import MarketEvent
@@ -1042,6 +1043,19 @@ class TestConnect:
                 await adapter.connect()
 
     @pytest.mark.asyncio
+    async def test_connect_logs_the_id_of_an_unsupported_exchange(self) -> None:
+        """The supervisor logs only the type of the exception, so the id is logged here."""
+        with capture_logs() as logs:
+            adapter = ExchangeAdapter("notarealexchange")
+            with patch.dict(sys.modules, {"ccxt.pro": MagicMock(spec=[])}):
+                with pytest.raises(ValueError, match="Unsupported exchange"):
+                    await adapter.connect()
+
+        assert [(r["event"], r["exchange_id"]) for r in logs] == [
+            ("unsupported_exchange", "notarealexchange")
+        ]
+
+    @pytest.mark.asyncio
     async def test_connect_does_not_mark_connected(self) -> None:
         """connect() only creates the ccxt object; nothing has proved the exchange reachable."""
         alerts: list = []
@@ -1816,3 +1830,66 @@ class TestDropReporting:
             assert adapter._normalize_tick("BTC/USDT", ticker) is None
 
         assert [e["age_s"] for e in logs] == [pytest.approx(age_s, abs=5)]
+
+
+_SIGNED_REQUEST_ERROR = "binance GET https://api.example/v3/listenKey?signature=ABC123"
+
+
+class TestExchangeErrorTextNotLogged:
+    """ccxt quotes the signed request URL in the text of its exceptions."""
+
+    @staticmethod
+    async def _run_with_failing_ticker(health_callback: Callable[[HealthAlert], object]) -> None:
+        never_set = asyncio.Event()
+
+        async def fail(*args: object) -> None:
+            raise ccxt.RequestTimeout(_SIGNED_REQUEST_ERROR)
+
+        async def block(*args: object) -> None:
+            await never_set.wait()
+
+        adapter = ExchangeAdapter("binance", health_callback=health_callback)
+        adapter._exchange = MagicMock(
+            watch_ticker=fail, watch_order_book=block, watch_trades=block, watch_ohlcv=block
+        )
+        runner = asyncio.create_task(adapter.run())
+        await asyncio.sleep(0.01)
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+
+    @pytest.mark.asyncio
+    async def test_watch_error_names_the_exception_type_not_its_text(self) -> None:
+        alerts: list[HealthAlert] = []
+        with capture_logs() as logs:
+            await self._run_with_failing_ticker(alerts.append)
+
+        (record,) = [r for r in logs if r["event"] == "watch_error"]
+        assert record["error_type"] == "RequestTimeout"
+        assert (record["method"], record["asset"]) == ("watch_ticker", "BTC/USDT")
+        assert "ABC123" not in str(logs)
+        assert len(alerts) == 1
+        assert "ABC123" not in str(alerts)
+
+    @pytest.mark.asyncio
+    async def test_traceback_of_a_failed_alert_does_not_quote_the_exchange_error(self) -> None:
+        """HealthPublisher logs a traceback, and that includes the exception being handled."""
+        redis = AsyncMock()
+        redis.xadd.side_effect = ConnectionError("redis down")
+        with capture_logs(processors=[structlog.processors.format_exc_info]) as logs:
+            await self._run_with_failing_ticker(HealthPublisher(redis, "health").publish)
+
+        (record,) = [r for r in logs if r["event"] == "health_alert_publish_failed"]
+        assert "redis down" in record["exception"]
+        assert "ABC123" not in str(logs)
+
+    @pytest.mark.asyncio
+    async def test_close_error_names_the_exception_type_not_its_text(self) -> None:
+        with capture_logs(processors=[structlog.processors.format_exc_info]) as logs:
+            adapter = ExchangeAdapter("binance")
+            adapter._exchange = AsyncMock()
+            adapter._exchange.close.side_effect = ccxt.NetworkError(_SIGNED_REQUEST_ERROR)
+            await adapter.stop()
+
+        (record,) = [r for r in logs if r["event"] == "exchange_close_error"]
+        assert record["error_type"] == "NetworkError"
+        assert "ABC123" not in str(logs)
