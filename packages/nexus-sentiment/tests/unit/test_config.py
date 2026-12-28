@@ -266,6 +266,23 @@ class TestSharedSections:
 
         assert SentimentConfig().input_stream == "env:news"
 
+    def test_news_events_stream_variable_sets_input_stream(self, monkeypatch, tmp_path):
+        """The variable that renames the stream ingestion writes to; it beats config.toml."""
+        _use_toml(
+            tmp_path,
+            monkeypatch,
+            '[sentiment]\ninput_stream = "own:news"\n[redis]\nnews_events_stream = "toml:news"\n',
+        )
+        monkeypatch.delenv("NEXUS_INPUT_STREAM", raising=False)
+        monkeypatch.setenv("NEXUS_NEWS_EVENTS_STREAM", "prod:news")
+        from nexus_sentiment.config import SentimentConfig
+
+        assert SentimentConfig().input_stream == "prod:news"
+
+        monkeypatch.setenv("NEXUS_INPUT_STREAM", "env:news")
+
+        assert SentimentConfig().input_stream == "env:news"
+
 
 class TestValidation:
     @pytest.mark.parametrize(
@@ -363,6 +380,18 @@ class TestUnknownToml:
 
         assert [(log["event"], log["section"]) for log in logs] == [
             ("toml_section_not_a_table", "sentiment")
+        ]
+
+    @pytest.mark.parametrize("section", ["redis", "timescaledb"])
+    def test_shared_section_that_is_not_a_table_warns(self, monkeypatch, tmp_path, section):
+        _use_toml(tmp_path, monkeypatch, f'{section} = "somewhere:1234"\n')
+        from nexus_sentiment.config import SentimentConfig
+
+        with capture_logs() as logs:
+            SentimentConfig()
+
+        assert logs == [
+            {"event": "toml_section_not_a_table", "log_level": "warning", "section": section}
         ]
 
     def test_ingestion_sections_not_warned(self, monkeypatch, tmp_path):

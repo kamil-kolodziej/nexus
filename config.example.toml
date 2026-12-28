@@ -47,6 +47,8 @@ malformed_rate_threshold = 2
 processor_type = "vader"               # "vader" (default) or "finbert" (requires [finbert] extra)
 # redis_url, timescaledb_dsn and input_stream default to [redis] url, [timescaledb] dsn and
 # [redis] news_events_stream. Set them here only to give this service different values.
+# NEXUS_NEWS_EVENTS_STREAM, which renames the stream for ingestion, also sets input_stream here;
+# NEXUS_INPUT_STREAM wins over it.
 # redis_url = "redis://localhost:6379"
 # timescaledb_dsn = "postgresql://nexus:nexus_dev@localhost:5432/nexus"
 # input_stream = "nexus:news-events"

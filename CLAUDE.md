@@ -155,7 +155,8 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   `[sentiment]`); both warn about names they do not know. A new field needs an entry there, a non-default value in the
   service's `tests/fixtures/config_all_fields.toml` and an assertion in `test_toml_all_sections_map_correctly`.
   `[sentiment] redis_url`, `timescaledb_dsn` and `input_stream` fall back to `[redis] url`, `[timescaledb] dsn` and
-  `[redis] news_events_stream`. `active_assets` must not be empty.
+  `[redis] news_events_stream`. `NEXUS_NEWS_EVENTS_STREAM` also sets sentiment's `input_stream` (above TOML, below
+  `NEXUS_INPUT_STREAM`). `active_assets` must not be empty.
 - **Secrets**: exchange keys only via `NEXUS_EXCHANGE_API_KEY` / `NEXUS_EXCHANGE_API_SECRET`, held as `SecretStr`;
   keys in TOML are ignored with a `toml_credentials_ignored` warning. Python never reads `.env`, only `docker compose`
   does. The Redis URL and the database DSN are `SecretStr` too (`.get_secret_value()` where they are used). Redis URLs

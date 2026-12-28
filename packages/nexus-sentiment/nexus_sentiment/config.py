@@ -5,9 +5,12 @@ from __future__ import annotations
 import tomllib
 from typing import Any, Literal
 
+import structlog
 from nexus_common.config import StrList, resolve_config_path, warn_unknown_toml_keys
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+logger = structlog.get_logger()
 
 # Keys of the [sentiment] TOML section; each one sets the field of the same name.
 # Keys not listed here are reported as unknown.
@@ -47,6 +50,15 @@ _TOML_FALLBACKS = {
     # The stream that the ingestion service writes news to.
     "input_stream": ("redis", "news_events_stream"),
 }
+
+
+class _IngestionEnv(BaseSettings):
+    """Variables of the ingestion service that this service follows."""
+
+    model_config = SettingsConfigDict(env_prefix="NEXUS_")
+
+    # Renames the stream that the ingestion service writes news to.
+    news_events_stream: str | None = None
 
 
 class SentimentConfig(BaseSettings):
@@ -115,10 +127,17 @@ class SentimentConfig(BaseSettings):
         return (
             init_settings,
             env_settings,
+            cls._ingestion_env_settings_source,
             cls._toml_config_settings_source,
             dotenv_settings,
             file_secret_settings,
         )
+
+    @classmethod
+    def _ingestion_env_settings_source(cls, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        """NEXUS_NEWS_EVENTS_STREAM, used when NEXUS_INPUT_STREAM is not set."""
+        stream = _IngestionEnv().news_events_stream
+        return {} if stream is None else {"input_stream": stream}
 
     @classmethod
     def _toml_config_settings_source(cls, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
@@ -138,6 +157,11 @@ class SentimentConfig(BaseSettings):
         settings: dict[str, Any] = {}
         if isinstance(sentiment, dict):
             settings = {key: sentiment[key] for key in _TOML_KEYS if key in sentiment}
+
+        for section in sorted({section for section, _ in _TOML_FALLBACKS.values()}):
+            if section in raw and not isinstance(raw[section], dict):
+                # The value is not logged: it can be a URL or a password.
+                logger.warning("toml_section_not_a_table", section=section)
 
         for field, (section, key) in _TOML_FALLBACKS.items():
             values = raw.get(section)
