@@ -116,9 +116,14 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   The count of a failed stream is cleared only by its next update, so a stream that failed on a rarely traded asset
   keeps the adapter unhealthy until data arrives.
 - **Redis**: Streams only (`XADD` with approximate `MAXLEN`); no Pub/Sub, no key/value state. Ingestion's
-  `RedisPublisher` buffers in a bounded deque on failure. While a backlog exists, `publish` only appends to it; a
-  background task drains it oldest first, in pipelines of at most 500 commands, every 5 s and once more (at most 5 s)
-  on stop. Order is kept per publisher, except between concurrent `publish` calls that race the start of an outage.
+  `RedisPublisher` buffers in a bounded deque on failure and when a `publish` call is cancelled. While a backlog
+  exists, `publish` only appends to it; a background task drains it oldest first, in pipelines of at most 500
+  commands, every 5 s and once more (at most 5 s) on stop. Order is kept per publisher, except between concurrent
+  `publish` calls that race the start of an outage and for a command that fails alone inside a pipeline (the ones
+  accepted after it are not sent again, so it is written behind them). A `WRONGTYPE` reply is permanent: the event
+  is dropped, logged (`redis_events_refused`) and one `REDIS_PUBLISH_REFUSED` alert is sent until Redis accepts an
+  event again. Every other failure is retried. `IngestionService.start()` fails when one of its three stream keys
+  is not a stream.
   Overflow drops the oldest events; it is logged and counted (`dropped_total`), and one `REDIS_BUFFER_OVERFLOW`
   alert is sent after recovery. Delivery is at-least-once: a chunk whose reply was lost is sent again. Events still
   buffered after the last attempt are lost (`redis_buffer_discarded_on_stop`). `HealthPublisher` never buffers.
