@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import re
 from calendar import timegm
@@ -311,22 +312,27 @@ class NewsAdapter(BaseAdapter):
     def _reject_entry(self, entry: Any) -> None:
         """Count an entry without a usable link once, however many polls it stays in the feed."""
         key = self._rejected_key(entry)
-        if key is not None:
-            if key in self._seen_urls:
-                return
-            self._remember(key)
+        if key in self._seen_urls:
+            return
+        self._remember(key)
         self.record_malformed("missing_url")
         self._logger.debug("rss_entry_bad_link", source_name=self._source_name)
 
     @staticmethod
-    def _rejected_key(entry: Any) -> str | None:
+    def _rejected_key(entry: Any) -> str:
         """Dedup key for an entry that has no usable link; it never starts with http(s)://."""
         link = getattr(entry, "link", "")
         entry_id = getattr(entry, "id", "")
         for value in (link, entry_id):
             if isinstance(value, str) and value.strip():
                 return f"rejected:{value.strip()}"
-        return None
+        # Neither: the entry is known by its text. Dates are left out, as some feeds stamp a
+        # broken entry anew on every request.
+        content = getattr(entry, "content", None)
+        texts = [getattr(entry, "title", ""), getattr(entry, "summary", "")]
+        if isinstance(content, list):
+            texts += [part.get("value", "") for part in content]
+        return f"rejected-content:{hashlib.sha256(repr(texts).encode()).hexdigest()}"
 
     def _resolve_link(self, entry: Any) -> str | None:
         """Return the entry link as an absolute http(s) URL, or `None` if it is unusable."""

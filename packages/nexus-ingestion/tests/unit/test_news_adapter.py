@@ -442,8 +442,27 @@ class TestDedup:
             await adapter._poll_rss()
             await adapter._poll_rss()
 
-        # The entry without a link has nothing to remember it by, so it is counted every poll.
-        assert adapter._malformed_count == 1 + 3
+        # The entry without a link and id is remembered by its content.
+        assert adapter._malformed_count == 2
+
+    @pytest.mark.asyncio
+    async def test_entries_without_link_and_id_counted_once_each(
+        self, adapter: NewsAdapter, events: list
+    ) -> None:
+        body = (
+            b'<?xml version="1.0"?><rss version="2.0"><channel><title>t</title>'
+            b"<item><title>First</title></item>"
+            b"<item><title>Second</title></item>"
+            b"<item><title>Second</title><description>other text</description></item>"
+            b"</channel></rss>"
+        )
+        adapter._session = _make_rss_session(body=body)
+
+        for _ in range(3):
+            await adapter._poll_rss()
+
+        assert events == []
+        assert adapter.health.malformed_by_reason == {"missing_url": 3}
 
     @pytest.mark.asyncio
     async def test_bad_link_with_entry_id_counted_once(self, adapter: NewsAdapter) -> None:
