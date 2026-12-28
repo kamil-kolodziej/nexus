@@ -43,6 +43,33 @@ async def test_run_uses_short_socket_timeout_and_single_retry(tmp_path, monkeypa
     assert factory.await_args.kwargs["max_retries"] == 1
 
 
+@pytest.mark.parametrize(
+    ("message", "logged"),
+    [
+        ("Future exception was never retrieved", "Future exception was never retrieved"),
+        # asyncio puts the repr of the callback's arguments, exceptions included, in this one
+        ("Exception in callback f(RuntimeError('signature=SECRET'))", "Exception in callback"),
+    ],
+)
+async def test_run_keeps_error_text_of_unhandled_loop_errors_out_of_the_log(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, message: str, logged: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NEXUS_CONFIG_FILE", raising=False)
+    factory = AsyncMock(side_effect=_StopAfterRedis)
+    with patch.object(main, "create_redis_client", factory), pytest.raises(_StopAfterRedis):
+        await main.run()
+
+    with patch.object(main, "logger") as logger:
+        asyncio.get_running_loop().call_exception_handler(
+            {"message": message, "exception": RuntimeError("GET https://x?signature=SECRET")}
+        )
+
+    logger.error.assert_called_once_with(
+        "asyncio_unhandled_error", reason=logged, error_type="RuntimeError"
+    )
+
+
 class _StopAtStart(Exception):
     """Raised by the patched service to end ``run()`` once all adapters are registered."""
 

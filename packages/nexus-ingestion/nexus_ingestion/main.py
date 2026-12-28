@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import signal
+from typing import Any
 
 import structlog
 from nexus_common.health_publisher import HealthPublisher
@@ -28,10 +29,27 @@ def _request_shutdown(stop_event: asyncio.Event) -> None:
     stop_event.set()
 
 
+def _log_loop_error(_loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+    """Event loop exception handler that logs the exception type, never its text.
+
+    ccxt leaves failed futures behind, and their error text can quote signed request URLs.
+    """
+    reason = str(context.get("message", ""))
+    if reason.startswith("Exception in callback"):
+        reason = "Exception in callback"  # the rest is the repr of the callback's arguments
+    error = context.get("exception")
+    logger.error(
+        "asyncio_unhandled_error",
+        reason=reason,
+        error_type=type(error).__name__ if error else None,
+    )
+
+
 async def run() -> None:
     """Main async entry point."""
     config = IngestionConfig()
     configure_logging(env=config.log_env)
+    asyncio.get_running_loop().set_exception_handler(_log_loop_error)
     service = IngestionService(config)
 
     # Create Redis connection
