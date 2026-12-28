@@ -203,6 +203,45 @@ class TestBufferOnDisconnect:
         assert pub.dropped_total == 103
 
 
+class TestCancelledPublish:
+    """A publish() that is cancelled keeps its event for the next flush."""
+
+    @pytest.mark.parametrize("waiting_for", ["xadd", "lock"])
+    @pytest.mark.asyncio
+    async def test_cancelled_publish_keeps_the_event(self, waiting_for: str) -> None:
+        redis = _FakeRedis()
+        redis.up = True
+        in_xadd = asyncio.Event()
+        release = asyncio.Event()
+        store = redis.xadd
+
+        async def slow_first_xadd(stream: str, fields: dict[str, str], **kwargs: object) -> str:
+            if not in_xadd.is_set():
+                in_xadd.set()
+                await release.wait()
+            return await store(stream, fields)
+
+        redis.xadd = slow_first_xadd  # type: ignore[method-assign]
+        pub = RedisPublisher(redis, "test:stream")
+        first = asyncio.create_task(pub.publish(_fields(0)))
+        await in_xadd.wait()
+        if waiting_for == "lock":
+            cancelled = asyncio.create_task(pub.publish(_fields(1)))
+            await asyncio.sleep(0)
+        else:
+            cancelled = first
+
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        release.set()
+        await asyncio.gather(first, return_exceptions=True)
+        await pub.stop()
+
+        expected = ['{"bid": 100}'] if waiting_for == "xadd" else ['{"bid": 100}', '{"bid": 101}']
+        assert redis.payloads == expected
+
+
 class TestSelfHealingRecovery:
     """flush() drains the buffer in FIFO order once Redis is back."""
 

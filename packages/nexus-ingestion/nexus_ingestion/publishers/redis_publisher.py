@@ -129,31 +129,36 @@ class RedisPublisher:
 
         While a backlog exists the event only joins it: no network and no waiting. Otherwise
         concurrent callers serialize on an internal lock; an event that Redis does not accept
-        starts a backlog.
+        starts a backlog. So does the event of a cancelled call, which may already have reached
+        Redis and is then written twice.
 
         Returns the stream entry ID on success, None if buffered.
         """
         if self._buffer:
             self._buffer_append(fields)
             return None
-        async with self._lock:
-            if self._buffer:  # another caller failed while this one waited for the lock
-                self._buffer_append(fields)
-                return None
-            try:
-                entry_id = await self._redis.xadd(
-                    self._stream,
-                    fields,
-                    maxlen=self._maxlen,
-                    approximate=True,
-                )
-            except Exception as exc:
-                self._logger.warning("redis_publish_failed", buffer_size=0, error=str(exc))
-                self._connected = False
-                self._buffer_append(fields)
-                return None
-            self._connected = True
-            return cast(str, entry_id)
+        try:
+            async with self._lock:
+                if self._buffer:  # another caller failed while this one waited for the lock
+                    self._buffer_append(fields)
+                    return None
+                try:
+                    entry_id = await self._redis.xadd(
+                        self._stream,
+                        fields,
+                        maxlen=self._maxlen,
+                        approximate=True,
+                    )
+                except Exception as exc:
+                    self._logger.warning("redis_publish_failed", buffer_size=0, error=str(exc))
+                    self._connected = False
+                    self._buffer_append(fields)
+                    return None
+                self._connected = True
+                return cast(str, entry_id)
+        except asyncio.CancelledError:
+            self._buffer_append(fields)  # stop() sends the backlog after the callers are cancelled
+            raise
 
     async def flush(self) -> int:
         """Send the backlog in chunks, oldest first, and stop at the first failure.
