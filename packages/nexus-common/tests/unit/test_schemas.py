@@ -26,6 +26,7 @@ from nexus_common.schemas.market_event import (
     Tick,
     Trade,
 )
+from pydantic import ValidationError
 
 # --- Strategies ---
 
@@ -458,3 +459,34 @@ class TestAdapterHealth:
 
         assert health.stale_count == 0
         assert health.malformed_by_reason == {}
+
+
+def _article_published(published_at: datetime | str) -> NewsArticle:
+    return NewsArticle(
+        headline="h",
+        body_summary="",
+        url="https://example.com/a",
+        source_name="s",
+        published_at=published_at,
+    )
+
+
+@pytest.mark.parametrize("value", ["2026-03-22T12:15:00+02:00", "2026-03-22T10:15:00"])
+def test_news_article_published_at_is_utc(value: str) -> None:
+    published_at = _article_published(value).published_at
+
+    assert published_at.isoformat() == "2026-03-22T10:15:00+00:00"
+
+
+@pytest.mark.parametrize("value", ["0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"])
+def test_timestamp_outside_the_utc_range_is_a_validation_error(value: str) -> None:
+    builders: list[Callable[[], object]] = [
+        lambda: _article_published(value),
+        lambda: MarketEvent(source="s", timestamp=value, event_type=EventType.TICK, payload={}),
+        lambda: HealthAlert(
+            alert_type="A", adapter_id="a", severity=Severity.LOW, timestamp=value, message="m"
+        ),
+    ]
+    for build in builders:
+        with pytest.raises(ValidationError, match="out of range"):
+            build()

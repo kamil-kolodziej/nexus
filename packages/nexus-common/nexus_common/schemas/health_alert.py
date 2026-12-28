@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 
 from pydantic import BaseModel, Field, field_validator
 
 from nexus_common.schemas.enums import AdapterStatus, Severity
+from nexus_common.schemas.timestamps import to_utc
 
 
 class HealthAlert(BaseModel):
@@ -22,7 +23,7 @@ class HealthAlert(BaseModel):
     @field_validator("timestamp")
     @classmethod
     def ensure_utc(cls, v: datetime) -> datetime:
-        return v.replace(tzinfo=UTC) if v.tzinfo is None else v.astimezone(UTC)
+        return to_utc(v)
 
     def to_redis_fields(self) -> dict[str, str]:
         """Serialize to flat key-value map for Redis Stream XADD."""

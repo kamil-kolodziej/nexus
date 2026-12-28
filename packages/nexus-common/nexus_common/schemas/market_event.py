@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from nexus_common.schemas.enums import EventType
+from nexus_common.schemas.timestamps import to_utc
 
 _URL_RE = re.compile(r"https?://[^\s\x00-\x1f\x7f]+", re.IGNORECASE)
 _SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
@@ -132,6 +133,11 @@ class NewsArticle(BaseModel):
             raise ValueError(msg)
         return v
 
+    @field_validator("published_at")
+    @classmethod
+    def published_at_utc(cls, v: datetime) -> datetime:
+        return to_utc(v)
+
 
 class SentimentScore(BaseModel):
     """Sentiment score produced by NLP inference on a news article."""
@@ -197,7 +203,7 @@ class MarketEvent(BaseModel):
     @field_validator("timestamp")
     @classmethod
     def ensure_utc(cls, v: datetime) -> datetime:
-        return v.replace(tzinfo=UTC) if v.tzinfo is None else v.astimezone(UTC)
+        return to_utc(v)
 
     def validated_payload(self) -> BaseModel:
         """Parse and validate the payload dict against the expected type."""
