@@ -24,6 +24,10 @@ def _strings(canonical_id: str, values: object, kind: str) -> list[str]:
         if not isinstance(value, str):
             msg = f"{kind} of '{canonical_id}': {value!r} is not a string {_QUOTING_HINT}"
             raise ValueError(msg)
+        # An empty term compiles to a pattern that matches any text with a word in it.
+        if not value.strip():
+            msg = f"{kind} of '{canonical_id}': empty or blank term"
+            raise ValueError(msg)
     return values
 
 

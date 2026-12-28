@@ -259,3 +259,14 @@ class TestAssetExtractorValueTypes:
 
         with pytest.raises(ValueError, match=rf"id True in {section} is not a string .*quotes"):
             AssetExtractor(path)
+
+    @pytest.mark.parametrize(
+        ("section", "terms"),
+        [("assets", "aliases"), ("sectors", "keywords"), ("companies", "aliases")],
+    )
+    @pytest.mark.parametrize("term", ['""', '"  "', '"\\t"'])
+    def test_blank_term_raises_with_the_entry_id(self, tmp_path, section, terms, term):
+        path = self._write(tmp_path, f'{section}:\n  "company:X":\n    {terms}: [Semi, {term}]\n')
+
+        with pytest.raises(ValueError, match=f"{terms} of 'company:X': empty or blank term"):
+            AssetExtractor(path)
