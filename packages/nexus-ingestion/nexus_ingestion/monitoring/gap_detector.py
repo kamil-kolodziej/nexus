@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections import Counter, deque
+from collections import Counter, OrderedDict
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, NamedTuple
@@ -51,8 +51,9 @@ class GapDetector:
         self._health_callback = health_callback
         self._last_event_times: dict[GapKey, datetime] = {}
         self._open_gaps: dict[GapKey, datetime] = {}  # stream -> when the gap was detected
-        # Per adapter: (time, reason) of the malformed events inside the window.
-        self._malformed_counts: dict[str, deque[tuple[datetime, str]]] = {}
+        # Per adapter: (second, reason) -> number of malformed events, for the seconds inside the
+        # window, oldest first. Its size does not depend on the event rate.
+        self._malformed_counts: dict[str, OrderedDict[tuple[datetime, str], int]] = {}
         self._malformed_alerted: set[str] = set()  # adapters with an ongoing spike
         self._malformed_above_until: dict[str, datetime] = {}  # when the rate last exceeded it
         self._check_hooks: list[Callable[[], None]] = []
@@ -95,20 +96,24 @@ class GapDetector:
     def record_malformed(self, adapter_id: str, reason: str = "invalid") -> None:
         """Track a malformed event for rate monitoring."""
         now = datetime.now(UTC)
-        entries = self._malformed_counts.setdefault(adapter_id, deque())
-        entries.append((now, reason))
-        self._trim_malformed(entries, now)
-        if len(entries) > self._malformed_rate_threshold:
-            # The rate stays above the threshold until this entry leaves the window.
-            oldest_excess = entries[-(self._malformed_rate_threshold + 1)][0]
-            self._malformed_above_until[adapter_id] = oldest_excess + _MALFORMED_WINDOW
+        counts = self._malformed_counts.setdefault(adapter_id, OrderedDict())
+        key = (now.replace(microsecond=0), reason)
+        counts[key] = counts.get(key, 0) + 1
+        self._trim_malformed(counts, now)
+        newer = 0
+        for (second, _), count in reversed(counts.items()):
+            newer += count
+            if newer > self._malformed_rate_threshold:
+                # The rate stays above the threshold until this second leaves the window.
+                self._malformed_above_until[adapter_id] = second + _MALFORMED_WINDOW
+                break
 
     @staticmethod
-    def _trim_malformed(entries: deque[tuple[datetime, str]], now: datetime) -> None:
-        """Drop the entries that are older than the rate window."""
+    def _trim_malformed(counts: OrderedDict[tuple[datetime, str], int], now: datetime) -> None:
+        """Drop the seconds that are older than the rate window."""
         cutoff = now - _MALFORMED_WINDOW
-        while entries and entries[0][0] <= cutoff:
-            entries.popleft()
+        while counts and next(iter(counts))[0] <= cutoff:
+            counts.popitem(last=False)
 
     async def _check_loop(self) -> None:
         """Periodically check for gaps and malformed spikes."""
@@ -167,10 +172,10 @@ class GapDetector:
         The spike ends only after the rate has stayed at or below the threshold for a full window,
         so a rate that hovers around it does not alert again and again.
         """
-        for adapter_id, entries in list(self._malformed_counts.items()):
+        for adapter_id, counts in list(self._malformed_counts.items()):
             now = datetime.now(UTC)
-            self._trim_malformed(entries, now)
-            rate_per_min = len(entries)
+            self._trim_malformed(counts, now)
+            rate_per_min = sum(counts.values())
             if rate_per_min <= self._malformed_rate_threshold:
                 above_until = self._malformed_above_until.get(adapter_id)
                 if above_until is not None and now - above_until >= _MALFORMED_WINDOW:
@@ -179,7 +184,9 @@ class GapDetector:
             if adapter_id in self._malformed_alerted:
                 continue
             self._malformed_alerted.add(adapter_id)
-            reasons = Counter(reason for _, reason in entries).most_common()
+            by_reason: Counter[str] = Counter()
+            for (_, reason), count in counts.items():
+                by_reason[reason] += count
             await self._emit_alert(
                 HealthAlert(
                     alert_type="MALFORMED_SPIKE",
@@ -189,7 +196,7 @@ class GapDetector:
                     message=(
                         f"{adapter_id} malformed event rate {rate_per_min}/min "
                         f"exceeds threshold {self._malformed_rate_threshold}/min "
-                        f"({', '.join(f'{reason}={count}' for reason, count in reasons)})"
+                        f"({', '.join(f'{reason}={n}' for reason, n in by_reason.most_common())})"
                     ),
                 )
             )

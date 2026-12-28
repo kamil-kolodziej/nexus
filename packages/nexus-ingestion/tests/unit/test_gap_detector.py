@@ -6,6 +6,7 @@ Tests threshold triggering, DATA_GAP alert emission, timer reset, multi-asset in
 from __future__ import annotations
 
 import asyncio
+import tracemalloc
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -291,6 +292,30 @@ class TestMalformedSpikeTransitions:
         await detector._check_malformed_rates()
         await burst()
         assert len(alerts) == 2
+
+
+class TestMalformedMemory:
+    async def test_memory_does_not_grow_with_the_event_rate(
+        self, detector: GapDetector, alerts: list, clock: FakeClock
+    ) -> None:
+        def record(count: int) -> None:  # spread over 50 s, so all stay in the window
+            for _ in range(count):
+                detector.record_malformed("binance:exchange", "invalid_price")
+                clock.advance(50 / count)
+
+        tracemalloc.start()
+        try:
+            record(1_000)
+            clock.advance(61)
+            before, _ = tracemalloc.get_traced_memory()
+            record(100_000)
+            after, _ = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        await detector._check_malformed_rates()
+
+        assert after - before < 100_000  # bytes; one entry per event would take megabytes
+        assert "rate 100000/min" in alerts[0].message
 
 
 async def test_check_hooks_run_on_every_periodic_check() -> None:
