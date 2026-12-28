@@ -245,7 +245,7 @@ class RedisPublisher:
                         self._record_dropped(self._evicted_in_flight)
                         self._evicted_in_flight = 0
             if flushed:
-                self._connected = True
+                self._connected = not self._refusing
                 self._overflow_logged_at = None
                 self._dropped_since_log = 0
                 self._logger.info(
