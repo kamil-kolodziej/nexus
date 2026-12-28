@@ -490,3 +490,14 @@ def test_timestamp_outside_the_utc_range_is_a_validation_error(value: str) -> No
     for build in builders:
         with pytest.raises(ValidationError, match="out of range"):
             build()
+
+
+def test_schema_version_with_too_many_digits_is_rejected() -> None:
+    with pytest.raises(ValidationError, match="semver"):
+        MarketEvent(
+            source="s",
+            timestamp=datetime.now(UTC),
+            event_type=EventType.TICK,
+            schema_version="9" * 5000 + ".0.0",
+            payload={},
+        )

@@ -13,7 +13,8 @@ from nexus_common.schemas.enums import EventType
 from nexus_common.schemas.timestamps import to_utc
 
 _URL_RE = re.compile(r"https?://[^\s\x00-\x1f\x7f]+", re.IGNORECASE)
-_SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
+# Bounded so that int() of a part cannot fail on a huge number
+_SEMVER_RE = re.compile(r"^\d{1,9}\.\d{1,9}\.\d{1,9}$")
 
 
 # --- Payload models ---
@@ -196,7 +197,7 @@ class MarketEvent(BaseModel):
     @classmethod
     def valid_semver(cls, v: str) -> str:
         if not _SEMVER_RE.match(v):
-            msg = f"schema_version must be semver (e.g. '1.0.0'), got '{v}'"
+            msg = f"schema_version must be semver (e.g. '1.0.0'), got '{v[:50]}'"
             raise ValueError(msg)
         return v
 
