@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import structlog
 
+from nexus_common.redis_client import ensure_stream_key
 from nexus_common.schemas.health_alert import HealthAlert
 
 if TYPE_CHECKING:
@@ -31,6 +32,10 @@ class HealthPublisher:
         self._stream = stream
         self._maxlen = maxlen
         self._logger = structlog.get_logger().bind(stream=stream)
+
+    async def check_stream(self) -> None:
+        """Raise RuntimeError if the health key exists and is not a stream."""
+        await ensure_stream_key(self._redis, self._stream)
 
     async def publish(self, alert: HealthAlert) -> str | None:
         """Publish a health alert to the stream."""

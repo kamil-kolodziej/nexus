@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import structlog
+from nexus_common.redis_client import ensure_stream_key
 
 if TYPE_CHECKING:
     from redis.asyncio import Redis
@@ -55,9 +56,7 @@ class ScorePublisher:
 
     async def check_stream(self) -> None:
         """Raise RuntimeError if the output key exists and is not a stream."""
-        key_type = await self._redis.type(self._stream)  # type: ignore[no-untyped-call]
-        if key_type not in {"none", "stream"}:
-            raise RuntimeError(f"Redis key {self._stream!r} is a {key_type}, not a stream")
+        await ensure_stream_key(self._redis, self._stream)
 
     async def publish_and_ack(
         self,

@@ -147,6 +147,9 @@ class _FakeRedis:
         self.added.append((stream, fields))
         return "1-0"
 
+    async def type(self, key: str) -> str:
+        return "stream" if any(stream == key for stream, _ in self.added) else "none"
+
 
 _PAYLOADS: dict[EventType, dict[str, Any]] = {
     EventType.TICK: {"bid": 100.0, "ask": 101.0, "last": 100.5, "volume_24h": 1.0},

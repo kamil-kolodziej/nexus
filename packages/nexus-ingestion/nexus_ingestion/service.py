@@ -187,7 +187,14 @@ class IngestionService:
             await self._health_publisher.publish(alert)
 
     async def start(self) -> None:
-        """Start all registered adapters and supporting components as supervised tasks."""
+        """Start all registered adapters and supporting components as supervised tasks.
+
+        Raises RuntimeError before anything is started if a stream key is not a stream.
+        """
+        # Events written to such a key would only be dropped.
+        for target in (self._market_publisher, self._news_publisher, self._health_publisher):
+            if target:
+                await target.check_stream()
         self._running = True
 
         # Start supporting components

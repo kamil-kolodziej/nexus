@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
 import structlog
+from nexus_common.redis_client import ensure_stream_key
 from nexus_common.schemas.enums import Severity
 from nexus_common.schemas.health_alert import HealthAlert
 
@@ -101,6 +102,10 @@ class RedisPublisher:
     def dropped_total(self) -> int:
         """Events dropped by overflow since start."""
         return self._dropped_total
+
+    async def check_stream(self) -> None:
+        """Raise RuntimeError if the stream key exists and is not a stream."""
+        await ensure_stream_key(self._redis, self._stream)
 
     async def start(self) -> None:
         """Start the background task that drains the backlog."""

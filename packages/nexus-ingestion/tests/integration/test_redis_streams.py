@@ -11,6 +11,7 @@ import json
 from datetime import UTC, datetime
 
 import pytest
+from nexus_common.health_publisher import HealthPublisher
 from nexus_common.schemas.enums import EventType
 from nexus_common.schemas.market_event import MarketEvent
 from nexus_ingestion.adapters.base import BaseAdapter
@@ -134,6 +135,40 @@ class TestRedisStreamPublish:
         assert len(entries) > 0
         _, messages = entries[0]
         assert len(messages) == 5
+
+
+class TestWrongKeyType:
+    """The stream key exists but is not a stream."""
+
+    @pytest.mark.asyncio
+    async def test_refused_events_are_dropped_and_publishing_resumes(self, redis_client) -> None:
+        stream = "test:wrong-type"
+        await redis_client.set(stream, "not a stream")
+        publisher = RedisPublisher(redis_client, stream)
+        for i in range(3):
+            assert await publisher.publish(_make_event(n=i).to_redis_fields()) is None
+
+        assert await publisher.flush() == 0
+
+        await redis_client.delete(stream)
+        assert await publisher.publish(_make_event().to_redis_fields()) is not None
+        assert await redis_client.xlen(stream) == 1
+
+    @pytest.mark.parametrize("key_field", ["market", "news", "health"])
+    @pytest.mark.asyncio
+    async def test_service_does_not_start(self, redis_client, key_field: str) -> None:
+        keys = {name: f"test:start:{key_field}:{name}" for name in ("market", "news", "health")}
+        await redis_client.set(keys[key_field], "not a stream")
+        service = IngestionService(IngestionConfig())
+        service.set_publishers(
+            redis_client,
+            RedisPublisher(redis_client, keys["market"]),
+            HealthPublisher(redis_client, keys["health"]),
+            RedisPublisher(redis_client, keys["news"]),
+        )
+
+        with pytest.raises(RuntimeError, match=f"{keys[key_field]}.*is a string, not a stream"):
+            await service.start()
 
 
 class TestAdapterFailureIsolation:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 from urllib.parse import urlparse, urlunparse
 
 import structlog
@@ -20,6 +21,13 @@ def _sanitize_url(url: str) -> str:
     parsed = urlparse(url)
     hostport = parsed.netloc.rpartition("@")[2]  # drops user:password@, keeps [::1]:6379
     return urlunparse((parsed.scheme, hostport, parsed.path, "", "", ""))
+
+
+async def ensure_stream_key(redis: Redis[Any], key: str) -> None:
+    """Raise RuntimeError if the key exists and is not a stream."""
+    key_type = await redis.type(key)  # type: ignore[no-untyped-call]
+    if key_type not in {"none", "stream"}:
+        raise RuntimeError(f"Redis key {key!r} is a {key_type}, not a stream")
 
 
 async def create_redis_client(
