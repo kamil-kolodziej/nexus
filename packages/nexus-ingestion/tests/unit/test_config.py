@@ -557,3 +557,22 @@ def test_usable_urls_are_accepted(
     monkeypatch.setenv(variable, url)
 
     IngestionConfig()
+
+
+@pytest.mark.parametrize(
+    "variable",
+    [
+        "NEXUS_MARKET_EVENTS_STREAM",
+        "NEXUS_NEWS_EVENTS_STREAM",
+        "NEXUS_HEALTH_EVENTS_STREAM",
+    ],
+)
+def test_empty_stream_name_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NEXUS_CONFIG_FILE", raising=False)
+    monkeypatch.setenv(variable, "")
+
+    with pytest.raises(pydantic.ValidationError, match="at least 1 character"):
+        IngestionConfig()

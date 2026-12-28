@@ -128,9 +128,9 @@ class IngestionConfig(BaseSettings):
     # Redis
     redis_url: SecretStr = SecretStr("redis://localhost:6379")
     redis_buffer_max: int = Field(default=10000, gt=0)
-    market_events_stream: str = "nexus:market-events"
-    news_events_stream: str = "nexus:news-events"
-    health_events_stream: str = "nexus:ingestion-health-events"
+    market_events_stream: str = Field(default="nexus:market-events", min_length=1)
+    news_events_stream: str = Field(default="nexus:news-events", min_length=1)
+    health_events_stream: str = Field(default="nexus:ingestion-health-events", min_length=1)
     market_events_maxlen: int = Field(default=100000, gt=0)
     news_events_maxlen: int = Field(default=10000, gt=0)
     health_events_maxlen: int = Field(default=5000, gt=0)
