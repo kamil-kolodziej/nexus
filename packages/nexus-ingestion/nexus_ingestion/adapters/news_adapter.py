@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import re
 from calendar import timegm
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Callable
 from datetime import UTC, datetime
 from html.parser import HTMLParser
@@ -38,6 +38,17 @@ _CONTROL_OR_SPACE_RE = re.compile(r"[\s\x00-\x1f\x7f]")
 # Raw characters parsed per kept character: markup is cut before parsing so a hostile field costs
 # a bounded amount of event-loop time, whatever the Python version's HTML parser does with it.
 _RAW_CHARS_PER_KEPT_CHAR = 16
+# A comment, or a tag with its quoted attribute values, from "<" to its end; an `open_` group
+# matches when the string ends first. Nothing can fail past the lookahead, so a scan stays linear.
+_MARKUP_RE = re.compile(
+    r"""<(?=[A-Za-z/!?]|\Z)
+    (?: !--[\s\S]*?(?: --> | (?P<open_comment>\Z) )
+      | (?: [^>=]++ | =\s*+(?: "[^"]*+"?+ | '[^']*+'?+ )?+ )*+ (?: > | (?P<open_tag>\Z) )
+    )""",
+    re.VERBOSE,
+)
+# A character reference without its ";", matched at the last "&" of a string.
+_OPEN_CHAR_REF_RE = re.compile(r"&(?:#[xX]?[0-9a-fA-F]*|[A-Za-z][A-Za-z0-9]*)?")
 _SKIPPED_TAGS = frozenset({"script", "style"})
 _DEFAULT_MAX_FEED_BYTES = 5 * 1024 * 1024
 _READ_CHUNK_BYTES = 64 * 1024
@@ -132,11 +143,26 @@ def _cut_at_word(text: str, max_chars: int) -> str:
     return (cut[: last_word.start()] if last_word else "") or cut
 
 
+def _drop_unfinished_markup(cut: str) -> str:
+    """Remove a tag or character reference that the end of a cut string left unfinished."""
+    last = deque(_MARKUP_RE.finditer(cut), maxlen=1)
+    if last and last[0].lastgroup:
+        return cut[: last[0].start()]
+    amp = cut.rfind("&")
+    if amp >= 0 and _OPEN_CHAR_REF_RE.fullmatch(cut, amp):
+        return cut[:amp]
+    return cut
+
+
 def _clean_text(value: str | None, max_chars: int) -> str:
     """Strip markup, decode entities once, drop control characters, collapse spaces, truncate."""
     if not value:
         return ""
-    value = value[: max_chars * _RAW_CHARS_PER_KEPT_CHAR]
+    raw_limit = max_chars * _RAW_CHARS_PER_KEPT_CHAR
+    raw_cut = len(value) > raw_limit
+    value = value[:raw_limit]
+    if raw_cut:
+        value = _drop_unfinished_markup(value)
     extractor = _TextExtractor()
     try:
         extractor.feed(value)
@@ -145,7 +171,12 @@ def _clean_text(value: str | None, max_chars: int) -> str:
     except Exception:
         text = _HTML_TAG_RE.sub(" ", value)
     text = _CONTROL_RE.sub("", text)
-    return _cut_at_word(_WHITESPACE_RE.sub(" ", text).strip(), max_chars)
+    text = _WHITESPACE_RE.sub(" ", text).strip()
+    if raw_cut and len(text) <= max_chars:
+        # The last word may go on beyond the raw cut, also across inline tags.
+        last_word = _LAST_WORD_RE.search(text)
+        return text[: last_word.start()].rstrip() if last_word else ""
+    return _cut_at_word(text, max_chars)
 
 
 class NewsAdapter(BaseAdapter):

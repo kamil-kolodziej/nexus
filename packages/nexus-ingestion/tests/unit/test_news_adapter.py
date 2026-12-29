@@ -126,6 +126,54 @@ class TestCleanTextCut:
         assert _clean_text(text, 9) == expected
 
 
+def _cut_between(kept: str, lost: str, max_chars: int = 30) -> str:
+    """A raw value whose cut at 16 times the limit falls between `kept` and `lost`."""
+    filler = "x" * (16 * max_chars - len(kept) - len("<!---->"))
+    return f"<!--{filler}-->{kept}{lost}"
+
+
+class TestCleanTextRawCut:
+    """The cut of the raw value must not leave a part of a word, as that could name an asset."""
+
+    @pytest.mark.parametrize(
+        ("kept", "lost", "expected"),
+        [
+            ("cheap sol", "ar panels", "cheap"),
+            ("cheap <b>sol</b>", "<b>ar</b>", "cheap"),  # the word goes on across inline tags
+            ("cheap solar ", "panels", "cheap"),  # a complete word is given up too
+            ("sol", "ar", ""),
+        ],
+    )
+    def test_last_word_of_a_short_text_is_removed(
+        self, kept: str, lost: str, expected: str
+    ) -> None:
+        assert _clean_text(_cut_between(kept, lost), 30) == expected
+
+    @pytest.mark.parametrize(
+        ("kept", "lost"),
+        [
+            ('cheap deal <a href="https://news.example/sol', 'ar">panels</a>'),
+            ('cheap deal <a title="x>y" href="https://news.example/sol', 'ar">'),
+            ("cheap deal <a title='x>y' data-sol", "ar='1'>"),
+            ("cheap deal <!-- a > sol", "ar -->"),
+            ("cheap deal <", "b>"),
+            ("cheap deal </", "b>"),
+            ("cheap deal &", "amp;"),
+            ("cheap deal &am", "p;"),
+            ("cheap deal &#8", "364;"),
+            ("cheap deal &#x20a", "c;"),
+        ],
+    )
+    def test_unfinished_markup_at_the_cut_is_removed(self, kept: str, lost: str) -> None:
+        assert _clean_text(_cut_between(kept, lost), 30) == "cheap"
+
+    def test_less_than_sign_in_text_is_not_taken_for_a_tag(self) -> None:
+        assert _clean_text(_cut_between("a < b now sold", "out"), 30) == "a < b now"
+
+    def test_text_longer_than_the_limit_is_cut_at_the_limit(self) -> None:
+        assert _clean_text("solar " * 200, 30) == "solar solar solar solar solar "[:29]
+
+
 class TestRSSNormalization:
     def test_valid_entry_produces_news_event(self, adapter: NewsAdapter, events: list) -> None:
         entry = _make_rss_entry()
