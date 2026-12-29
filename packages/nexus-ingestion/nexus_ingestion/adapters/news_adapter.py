@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import io
 import re
 from calendar import timegm
 from collections import OrderedDict
@@ -15,13 +14,13 @@ from typing import Any
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import aiohttp
-import feedparser
 import structlog
 from nexus_common.schemas.enums import EventType, Severity
 from nexus_common.schemas.health_alert import HealthAlert
 from nexus_common.schemas.market_event import MarketEvent
 
 from nexus_ingestion.adapters.base import BaseAdapter
+from nexus_ingestion.adapters.feed_parser import parse_feed
 from nexus_ingestion.config import NewsSourceType
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
@@ -39,9 +38,9 @@ _CONTROL_OR_SPACE_RE = re.compile(r"[\s\x00-\x1f\x7f]")
 # a bounded amount of event-loop time, whatever the Python version's HTML parser does with it.
 _RAW_CHARS_PER_KEPT_CHAR = 16
 _SKIPPED_TAGS = frozenset({"script", "style"})
-_CHAR_REF_RE = re.compile(rb"&#(?:[xX]([0-9A-Fa-f]{1,8})|([0-9]{1,10}));")
 _DEFAULT_MAX_FEED_BYTES = 5 * 1024 * 1024
 _READ_CHUNK_BYTES = 64 * 1024
+_DEFAULT_PARSE_TIMEOUT = 10.0  # seconds, including the start of the parser process
 
 
 class _FeedTooLarge(Exception):
@@ -67,7 +66,7 @@ def _error_fields(exc: Exception) -> dict[str, Any]:
 
     aiohttp puts the requested URL into several of its messages, and a feed URL can carry a token.
     """
-    fields: dict[str, Any] = {"error_type": type(exc).__name__}
+    fields: dict[str, Any] = {"error_type": getattr(exc, "error_type", type(exc).__name__)}
     status = getattr(exc, "status", None)
     if status:
         fields["status"] = status
@@ -81,26 +80,6 @@ def _link_base(feed_url: str) -> str:
     """
     parts = urlsplit(feed_url)
     return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
-
-
-def _xml_char_ok(cp: int) -> bool:
-    """Whether a code point is a legal XML 1.0 character."""
-    return (
-        cp in (0x9, 0xA, 0xD)
-        or 0x20 <= cp <= 0xD7FF
-        or 0xE000 <= cp <= 0xFFFD
-        or 0x10000 <= cp <= 0x10FFFF
-    )
-
-
-def _strip_invalid_char_refs(raw: bytes) -> bytes:
-    """Remove numeric character references to code points that XML 1.0 does not allow."""
-
-    def repl(m: re.Match[bytes]) -> bytes:
-        cp = int(m.group(1), 16) if m.group(1) else int(m.group(2))
-        return m.group(0) if _xml_char_ok(cp) else b""
-
-    return _CHAR_REF_RE.sub(repl, raw)
 
 
 class _TextExtractor(HTMLParser):
@@ -155,6 +134,7 @@ class NewsAdapter(BaseAdapter):
         *,
         poll_interval: int = 300,
         max_feed_bytes: int = _DEFAULT_MAX_FEED_BYTES,
+        parse_timeout: float = _DEFAULT_PARSE_TIMEOUT,
         event_callback: Callable[[MarketEvent], Any] | None = None,
         health_callback: Callable[[HealthAlert], Any] | None = None,
         malformed_callback: Callable[[str, str], None] | None = None,
@@ -170,6 +150,7 @@ class NewsAdapter(BaseAdapter):
         self._source_type = source_type
         self._poll_interval = poll_interval
         self._max_feed_bytes = max_feed_bytes
+        self._parse_timeout = parse_timeout
         self._event_callback = event_callback
         self._health_callback = health_callback
         self._session: aiohttp.ClientSession | None = None
@@ -263,18 +244,14 @@ class NewsAdapter(BaseAdapter):
             await self._emit_source_down_alert()
             return
 
-        # Parse in a thread to avoid blocking. A file-like object makes feedparser read the
-        # encoding from the HTTP header or the XML declaration and never treat the body as a
-        # URL or a path.
         try:
-            feed = await asyncio.to_thread(
-                feedparser.parse,
-                io.BytesIO(_strip_invalid_char_refs(raw)),
-                response_headers={"content-type": content_type},
-            )
+            feed = await parse_feed(raw, content_type, timeout=self._parse_timeout)
         except Exception as e:
             failure = e
         if failure is not None:
+            if self._stopping:
+                self._log_aborted_by_stop()
+                return
             self._logger.warning(
                 "rss_parse_error", source_name=self._source_name, **_error_fields(failure)
             )

@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 import traceback
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
@@ -22,11 +23,8 @@ from nexus_common.schemas.enums import EventType
 from nexus_common.schemas.health_alert import HealthAlert
 from nexus_common.schemas.market_event import MarketEvent
 from nexus_ingestion.adapters import news_adapter as news_adapter_module
-from nexus_ingestion.adapters.news_adapter import (
-    NewsAdapter,
-    _clean_text,
-    _strip_invalid_char_refs,
-)
+from nexus_ingestion.adapters.feed_parser import strip_invalid_char_refs
+from nexus_ingestion.adapters.news_adapter import NewsAdapter, _clean_text
 from nexus_ingestion.config import NewsSourceType
 from structlog.testing import capture_logs
 
@@ -391,7 +389,7 @@ class TestDedup:
         feed.entries = [_make_rss_entry(link="https://example.com/1")]
         adapter._session = _make_rss_session()
 
-        with patch("nexus_ingestion.adapters.news_adapter.feedparser.parse", return_value=feed):
+        with patch("nexus_ingestion.adapters.news_adapter.parse_feed", return_value=feed):
             await adapter._poll_rss()
             await adapter._poll_rss()
 
@@ -406,7 +404,7 @@ class TestDedup:
         ]
         adapter._session = _make_rss_session()
 
-        with patch("nexus_ingestion.adapters.news_adapter.feedparser.parse", return_value=feed):
+        with patch("nexus_ingestion.adapters.news_adapter.parse_feed", return_value=feed):
             await adapter._poll_rss()
 
         assert [e.payload["url"] for e in events] == ["https://example.com/a"]
@@ -422,7 +420,7 @@ class TestDedup:
         ]
         adapter._session = _make_rss_session()
 
-        with patch("nexus_ingestion.adapters.news_adapter.feedparser.parse", return_value=feed):
+        with patch("nexus_ingestion.adapters.news_adapter.parse_feed", return_value=feed):
             await adapter._poll_rss()
 
         assert [e.payload["headline"] for e in events] == ["Good"]
@@ -437,7 +435,7 @@ class TestDedup:
         ]
         adapter._session = _make_rss_session()
 
-        with patch("nexus_ingestion.adapters.news_adapter.feedparser.parse", return_value=feed):
+        with patch("nexus_ingestion.adapters.news_adapter.parse_feed", return_value=feed):
             await adapter._poll_rss()
             await adapter._poll_rss()
             await adapter._poll_rss()
@@ -472,7 +470,7 @@ class TestDedup:
         feed.entries = [entry]
         adapter._session = _make_rss_session()
 
-        with patch("nexus_ingestion.adapters.news_adapter.feedparser.parse", return_value=feed):
+        with patch("nexus_ingestion.adapters.news_adapter.parse_feed", return_value=feed):
             await adapter._poll_rss()
             await adapter._poll_rss()
 
@@ -485,10 +483,10 @@ class TestDedup:
         feed = MagicMock()
         feed.entries = [_make_rss_entry(title="Bad", link="feed:abc")]
         adapter._session = _make_rss_session()
-        with patch("nexus_ingestion.adapters.news_adapter.feedparser.parse", return_value=feed):
+        with patch("nexus_ingestion.adapters.news_adapter.parse_feed", return_value=feed):
             await adapter._poll_rss()
         feed.entries = [_make_rss_entry(title="Good", link="https://example.com/good")]
-        with patch("nexus_ingestion.adapters.news_adapter.feedparser.parse", return_value=feed):
+        with patch("nexus_ingestion.adapters.news_adapter.parse_feed", return_value=feed):
             await adapter._poll_rss()
 
         assert [e.payload["headline"] for e in events] == ["Good"]
@@ -507,7 +505,7 @@ class TestDedup:
             feed.entries = [_make_rss_entry(link=url) for url in urls]
             polls.append(feed)
 
-        with patch("nexus_ingestion.adapters.news_adapter.feedparser.parse", side_effect=polls):
+        with patch("nexus_ingestion.adapters.news_adapter.parse_feed", side_effect=polls):
             for _ in polls:
                 await adapter._poll_rss()
 
@@ -569,7 +567,7 @@ class TestAlertTransitions:
 
         # First poll — success (source starts up, no alert)
         adapter._session = _make_rss_session(status=200)
-        with patch("nexus_ingestion.adapters.news_adapter.feedparser.parse", return_value=feed):
+        with patch("nexus_ingestion.adapters.news_adapter.parse_feed", return_value=feed):
             await adapter._poll_rss()
         assert len(alerts) == 0
 
@@ -580,7 +578,7 @@ class TestAlertTransitions:
 
         # Third poll — success (RECOVERED alert emitted)
         adapter._session = _make_rss_session(status=200)
-        with patch("nexus_ingestion.adapters.news_adapter.feedparser.parse", return_value=feed):
+        with patch("nexus_ingestion.adapters.news_adapter.parse_feed", return_value=feed):
             await adapter._poll_rss()
         assert len([a for a in alerts if a.alert_type == "NEWS_SOURCE_RECOVERED"]) == 1
 
@@ -591,7 +589,7 @@ class TestAlertTransitions:
         feed.entries = []
         adapter._session = _make_rss_session(status=200)
 
-        with patch("nexus_ingestion.adapters.news_adapter.feedparser.parse", return_value=feed):
+        with patch("nexus_ingestion.adapters.news_adapter.parse_feed", return_value=feed):
             await adapter._poll_rss()
             await adapter._poll_rss()
             await adapter._poll_rss()
@@ -705,7 +703,7 @@ class TestLogging:
             adapter = NewsAdapter("feed", "https://news.example/rss")
             adapter._session = _make_rss_session()
             with patch(
-                "nexus_ingestion.adapters.news_adapter.feedparser.parse",
+                "nexus_ingestion.adapters.news_adapter.parse_feed",
                 side_effect=ValueError("ABC123"),
             ):
                 await adapter._poll_rss()
@@ -922,7 +920,7 @@ class TestInvalidCharacterReferences:
         ],
     )
     def test_strip_invalid_char_refs(self, raw: bytes, expected: bytes) -> None:
-        assert _strip_invalid_char_refs(raw) == expected
+        assert strip_invalid_char_refs(raw) == expected
 
 
 class TestNotAFeed:
@@ -971,7 +969,7 @@ class TestNotAFeed:
         adapter._session = _make_rss_session(body=_rss().encode())
 
         with patch(
-            "nexus_ingestion.adapters.news_adapter.feedparser.parse",
+            "nexus_ingestion.adapters.news_adapter.parse_feed",
             side_effect=UnicodeEncodeError("utf-8", "x", 0, 1, "boom"),
         ):
             await adapter._poll_rss()
@@ -1089,3 +1087,79 @@ def test_entry_rejected_before_normalising_reports_missing_url(adapter: NewsAdap
     adapter._reject_entry(_make_rss_entry(link=""))
 
     assert adapter.health.malformed_by_reason == {"missing_url": 1}
+
+
+def _has_child_process() -> bool:
+    """Whether this process has a child, running or zombie; the child is not reaped."""
+    try:
+        os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    except ChildProcessError:
+        return False
+    return True
+
+
+async def _longest_stall(until: asyncio.Task[None]) -> float:
+    """The longest time the event loop did not run while the task was in progress."""
+    longest = 0.0
+    last = time.monotonic()
+    while not until.done():
+        await asyncio.sleep(0.01)
+        now = time.monotonic()
+        longest = max(longest, now - last)
+        last = now
+    return longest
+
+
+# Each takes feedparser far longer than the deadline, in regular expressions that hold the GIL.
+_SLOW_BODIES = {
+    "newlines before the root": b"\n" * 60_000 + _rss().encode(),
+    "comment openers": _rss()
+    .replace("s</desc", "<![CDATA[" + "<!--" * 200_000 + "]]></desc")
+    .encode(),
+}
+
+
+class TestParseDeadline:
+    @pytest.mark.parametrize("name", list(_SLOW_BODIES))
+    async def test_slow_body_fails_the_poll_and_does_not_stall_the_loop(
+        self, events: list, alerts: list, name: str
+    ) -> None:
+        adapter = NewsAdapter(
+            "feed",
+            "https://news.example/rss?apikey=ABC123",  # pragma: allowlist secret
+            parse_timeout=1.5,
+            event_callback=events.append,
+            health_callback=alerts.append,
+        )
+        adapter._session = _make_rss_session(body=_SLOW_BODIES[name])
+
+        started = time.monotonic()
+        with capture_logs() as logs:
+            poll = asyncio.create_task(adapter._poll_rss())
+            stall = await _longest_stall(poll)
+            await poll
+
+        assert time.monotonic() - started < 4
+        assert stall < 0.5
+        assert events == []
+        assert _alert_types(alerts) == ["NEWS_SOURCE_DOWN"]
+        assert adapter.health.error_count == 1
+        (record,) = [r for r in logs if r["event"] == "rss_parse_error"]
+        assert record["error_type"] == "TimeoutError"
+        assert not any("ABC123" in str(value) for value in record.values()), record
+        assert not _has_child_process()
+
+    async def test_cancelled_poll_leaves_no_process(self, adapter: NewsAdapter) -> None:
+        """The service cancels the adapter task on shutdown, also in the middle of a parse."""
+        adapter._session = _make_rss_session(body=b"\n" * 60_000 + _rss().encode())
+        poll = asyncio.create_task(adapter._poll_rss())
+        async with asyncio.timeout(5):
+            while not _has_child_process():
+                await asyncio.sleep(0.01)
+        await asyncio.sleep(0.5)
+
+        poll.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(poll, timeout=2)
+
+        assert not _has_child_process()
