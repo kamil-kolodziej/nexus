@@ -685,6 +685,34 @@ class TestRejectedLinks:
         assert len(events) == 1
 
 
+class TestCleanTextCutOfTheParser:
+    """The parser process cuts long texts too, at the raw limit of a summary."""
+
+    @pytest.mark.parametrize(
+        "elements",
+        [
+            "<description><![CDATA[{}]]></description>",
+            "<description><![CDATA[<br />]]></description>"
+            "<content:encoded><![CDATA[{}]]></content:encoded>",
+        ],
+        ids=["description", "content"],
+    )
+    async def test_long_markup_heavy_text_does_not_end_in_a_part_of_a_word(
+        self, adapter: NewsAdapter, events: list, elements: str
+    ) -> None:
+        markup = "<em></em>" * 5 + "<b></b>" * 2278  # 15,991 characters, "cheap sol" ends at 16,000
+        items = (
+            "<item><title>t</title><link>https://example.com/1</link>"
+            f"{elements.format(markup + 'cheap solar panels')}</item>"
+        )
+        namespace = 'xmlns:content="http://purl.org/rss/1.0/modules/content/"'
+        adapter._session = _make_rss_session(body=_feed_of(items, namespace))
+
+        await adapter._poll_rss()
+
+        assert [e.payload["body_summary"] for e in events] == ["cheap"]
+
+
 class TestPublishFailure:
     async def test_failed_article_is_retried_and_the_others_are_processed(
         self, alerts: list

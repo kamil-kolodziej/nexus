@@ -159,7 +159,9 @@ def _clean_text(value: str | None, max_chars: int) -> str:
     if not value:
         return ""
     raw_limit = max_chars * _RAW_CHARS_PER_KEPT_CHAR
-    raw_cut = len(value) > raw_limit
+    # A value as long as the limit counts as cut: the parser process cuts long texts to exactly
+    # the raw limit of a summary.
+    raw_cut = len(value) >= raw_limit
     value = value[:raw_limit]
     if raw_cut:
         value = _drop_unfinished_markup(value)

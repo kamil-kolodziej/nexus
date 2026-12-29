@@ -22,7 +22,8 @@ from typing import Any
 _CHAR_REF_RE = re.compile(rb"&#(?:[xX]([0-9A-Fa-f]{1,8})|([0-9]{1,10}));")
 MAX_ENTRIES = 500
 # Parsing can multiply the size of a feed (a long xml:base is repeated in every relative link), so
-# the child cuts what it returns. The adapter reads no more than this of a text.
+# the child cuts what it returns. The adapter reads no more than this of a text, and takes a text
+# of this length for a cut one.
 _MAX_TEXT_CHARS = 16_000
 # One more than the longest article URL, so the adapter still rejects a link that was cut.
 _MAX_LINK_CHARS = 2049
