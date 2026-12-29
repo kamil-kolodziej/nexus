@@ -52,7 +52,7 @@ def _isolated_config(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 @pytest.fixture(scope="module")
 def redis_url() -> Iterator[str]:
-    redis = pytest.importorskip("testcontainers.redis")
+    redis = pytest.importorskip("testcontainers.community.redis")
     with redis.RedisContainer("redis:7-alpine") as container:
         yield f"redis://localhost:{container.get_exposed_port(6379)}"
 

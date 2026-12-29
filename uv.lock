@@ -1877,7 +1877,7 @@ requires-dist = [
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.21" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
     { name = "syrupy", marker = "extra == 'dev'", specifier = ">=4.0" },
-    { name = "testcontainers", marker = "extra == 'dev'", specifier = ">=3.7" },
+    { name = "testcontainers", marker = "extra == 'dev'", specifier = ">=4.15" },
     { name = "uvloop", marker = "sys_platform != 'win32'", specifier = ">=0.19" },
 ]
 provides-extras = ["dev"]
@@ -1926,7 +1926,7 @@ requires-dist = [
     { name = "redis", extras = ["hiredis"], specifier = ">=5.0,<9" },
     { name = "structlog", specifier = ">=21.5" },
     { name = "syrupy", marker = "extra == 'dev'", specifier = ">=4.0" },
-    { name = "testcontainers", marker = "extra == 'dev'", specifier = ">=3.7" },
+    { name = "testcontainers", marker = "extra == 'dev'", specifier = ">=4.15" },
     { name = "torch", marker = "extra == 'finbert'", specifier = ">=2.0" },
     { name = "transformers", marker = "extra == 'finbert'", specifier = ">=4.40" },
     { name = "uvloop", marker = "sys_platform != 'win32'", specifier = ">=0.19" },

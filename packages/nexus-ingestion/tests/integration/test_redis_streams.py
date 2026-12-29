@@ -21,7 +21,7 @@ from nexus_ingestion.service import IngestionService
 
 # Skip if Redis is not available
 try:
-    from testcontainers.redis import RedisContainer
+    from testcontainers.community.redis import RedisContainer
 
     HAS_TESTCONTAINERS = True
 except ImportError:

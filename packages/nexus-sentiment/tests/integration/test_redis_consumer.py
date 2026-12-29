@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 import pytest
 
 try:
-    from testcontainers.redis import RedisContainer
+    from testcontainers.community.redis import RedisContainer
 except ImportError:
     pytest.skip("testcontainers not installed", allow_module_level=True)
 

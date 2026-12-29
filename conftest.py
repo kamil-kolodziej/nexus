@@ -20,7 +20,7 @@ COMPOSE_FILE = ROOT / "docker-compose.yml"
 @pytest.fixture(scope="session")
 def timescaledb_container() -> Iterator[Any]:
     """One TimescaleDB container for the whole run, on the image pinned in the Compose file."""
-    postgres = pytest.importorskip("testcontainers.postgres")
+    postgres = pytest.importorskip("testcontainers.community.postgres")
     import yaml
 
     image = yaml.safe_load(COMPOSE_FILE.read_text())["services"]["timescaledb"]["image"]
