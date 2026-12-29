@@ -656,6 +656,27 @@ class TestRejectedLinks:
         assert cleaned > 0
         assert len(fed) == cleaned
 
+    async def test_restamped_broken_entry_is_not_normalized_again(
+        self, adapter: NewsAdapter, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fed: list[str] = []
+        original = news_adapter_module._TextExtractor.feed
+
+        def spy(self: news_adapter_module._TextExtractor, data: str) -> None:
+            fed.append(data)
+            original(self, data)
+
+        monkeypatch.setattr(news_adapter_module._TextExtractor, "feed", spy)
+
+        cleaned = []
+        for second in range(3):
+            stamp = (2026, 3, 22, 10, 15, second, 0, 0, 0)
+            await _poll_entries(adapter, _parsed_entry(title="<br>", published_parsed=stamp))
+            cleaned.append(len(fed))
+
+        assert cleaned[0] > 0
+        assert cleaned == [cleaned[0]] * 3
+
     async def test_broken_entry_fixed_by_its_date_is_published(
         self, adapter: NewsAdapter, events: list
     ) -> None:

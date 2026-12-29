@@ -59,15 +59,27 @@ def _digest(value: str) -> bytes:
     return hashlib.sha256(value.encode("utf-8", "surrogatepass")).digest()
 
 
+def _feed_date(entry: Any) -> datetime | None:
+    """The publication date the feed gives, `None` if it gives none; raises on an unusable one."""
+    parsed = getattr(entry, "published_parsed", None)
+    return datetime.fromtimestamp(timegm(parsed), tz=UTC) if parsed else None
+
+
 def _input_digest(entry: Any) -> bytes:
-    """Digest of everything normalization reads from an entry with a usable link."""
+    """Digest of what decides whether an entry with a usable link can be normalized.
+
+    Of the date only whether it is usable counts: some feeds stamp a broken entry anew on every
+    request.
+    """
+    try:
+        _feed_date(entry)
+        date_is_usable = True
+    except Exception:
+        date_is_usable = False
     content = getattr(entry, "content", None)
-    values = [
-        getattr(entry, name, None)
-        for name in ("title", "summary", "texts_digest", "published_parsed")
-    ]
+    values = [getattr(entry, name, None) for name in ("title", "summary", "texts_digest")]
     values.append(content[0] if isinstance(content, list) and content else None)
-    return _digest(repr(values))
+    return _digest(repr((values, date_is_usable)))
 
 
 class _FeedTooLarge(Exception):
@@ -223,8 +235,8 @@ class NewsAdapter(BaseAdapter):
         # A key is a SHA-256 digest, so its size does not depend on the feed.
         self._seen_urls: OrderedDict[bytes, None] = OrderedDict()
         self._seen_urls_max = 10_000
-        # Broken entries, already counted as malformed: link digest -> digest of what was
-        # normalized. A store of its own, so they cannot push published links out of the one above.
+        # Broken entries, already counted as malformed: link digest -> input digest. A store of
+        # their own, so they cannot push published links out of the one above.
         self._rejected_links: OrderedDict[bytes, bytes] = OrderedDict()
         self._running = False
         self._stopping = False  # set by stop(): errors after it are part of the shutdown
@@ -491,12 +503,7 @@ class NewsAdapter(BaseAdapter):
                     self.record_malformed("missing_url")
                 return None
 
-            # Parse published date
-            published_parsed = getattr(entry, "published_parsed", None)
-            if published_parsed:
-                published_at = datetime.fromtimestamp(timegm(published_parsed), tz=UTC)
-            else:
-                published_at = datetime.now(UTC)
+            published_at = _feed_date(entry) or datetime.now(UTC)
 
             return MarketEvent(
                 source=self.adapter_id,
