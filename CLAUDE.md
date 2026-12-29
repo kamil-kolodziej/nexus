@@ -50,6 +50,9 @@ uv run pytest "packages/nexus-ingestion/tests/unit/test_exchange_adapter.py::Tes
 uv lock                                                # after any dependency change; CI runs `uv lock --check`
 ```
 
+Tests run in a random order (`pytest-randomly`), locally and in CI. The header prints the seed (`-q` hides it):
+`--randomly-seed=<n>` (or `last`) repeats that order, `-p no:randomly` keeps the order of the files.
+
 CI (`.github/workflows/ci.yml`) installs with `uv sync --locked`: `uv lock --check` and pre-commit, unit tests with
 `--cov` (fails under 85 %), contract tests with `--snapshot-warn-unused`, integration and pipeline tests, the smoke
 test (its own job), `pip-audit` on the exported lock (all packages, extras and groups, including `[finbert]`), Trivy

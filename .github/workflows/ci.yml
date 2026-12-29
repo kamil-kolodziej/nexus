@@ -42,7 +42,7 @@ jobs:
       - name: Install packages
         run: uv sync --locked --all-packages --extra dev --no-default-groups
       - name: Run unit tests
-        run: uv run --no-sync pytest packages/nexus-common/tests packages/nexus-ingestion/tests/unit packages/nexus-sentiment/tests/unit --cov --cov-report=term-missing -q
+        run: uv run --no-sync pytest packages/nexus-common/tests packages/nexus-ingestion/tests/unit packages/nexus-sentiment/tests/unit --cov --cov-report=term-missing
 
   # Syrupy snapshot tests that verify Redis serialization format hasn't changed.
   # No Docker needed, but kept separate from unit tests so a snapshot drift shows up
@@ -59,7 +59,7 @@ jobs:
       - name: Install packages
         run: uv sync --locked --all-packages --extra dev --no-default-groups
       - name: Run contract tests
-        run: uv run --no-sync pytest packages/nexus-ingestion/tests/contract packages/nexus-sentiment/tests/contract --snapshot-warn-unused -q
+        run: uv run --no-sync pytest packages/nexus-ingestion/tests/contract packages/nexus-sentiment/tests/contract --snapshot-warn-unused
 
   # Tests against real Redis and TimescaleDB via testcontainers (Docker). Separated
   # because they add ~2-3 min of container startup overhead — unit tests shouldn't
@@ -76,7 +76,7 @@ jobs:
       - name: Install packages
         run: uv sync --locked --all-packages --extra dev --no-default-groups
       - name: Run integration tests
-        run: uv run --no-sync pytest packages/nexus-ingestion/tests/integration packages/nexus-sentiment/tests/integration tests/pipeline -q
+        run: uv run --no-sync pytest packages/nexus-ingestion/tests/integration packages/nexus-sentiment/tests/integration tests/pipeline
 
   # Builds the images and starts the Compose stack with a local RSS feed. Separate job, so a
   # packaging or wiring failure does not look like a code failure.
