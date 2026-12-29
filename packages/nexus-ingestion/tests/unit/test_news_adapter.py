@@ -167,6 +167,11 @@ class TestCleanTextRawCut:
     def test_unfinished_markup_at_the_cut_is_removed(self, kept: str, lost: str) -> None:
         assert _clean_text(_cut_between(kept, lost), 30) == "cheap"
 
+    # The ends of a comment that the HTML parser knows besides "-->".
+    @pytest.mark.parametrize("comment", ["<!-->", "<!--->", "<!-- a --!>"])
+    def test_text_after_a_closed_comment_is_kept(self, comment: str) -> None:
+        assert _clean_text(_cut_between(f"{comment}cheap deal sol", "ar"), 30) == "cheap deal"
+
     def test_less_than_sign_in_text_is_not_taken_for_a_tag(self) -> None:
         assert _clean_text(_cut_between("a < b now sold", "out"), 30) == "a < b now"
 

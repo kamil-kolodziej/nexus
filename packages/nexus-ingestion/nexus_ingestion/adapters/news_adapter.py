@@ -39,10 +39,12 @@ _CONTROL_OR_SPACE_RE = re.compile(r"[\s\x00-\x1f\x7f]")
 # a bounded amount of event-loop time, whatever the Python version's HTML parser does with it.
 _RAW_CHARS_PER_KEPT_CHAR = 16
 # A comment, or a tag with its quoted attribute values, from "<" to its end; an `open_` group
-# matches when the string ends first. Nothing can fail past the lookahead, so a scan stays linear.
+# matches when the string ends first. Comments end where HTMLParser ends them: "<!-->" and "<!--->"
+# are complete only when no "-->" or "--!>" follows. The scan stays linear: past the lookahead the
+# one search that can fail, for the end of a comment, fails at most once in a string.
 _MARKUP_RE = re.compile(
     r"""<(?=[A-Za-z/!?]|\Z)
-    (?: !--[\s\S]*?(?: --> | (?P<open_comment>\Z) )
+    (?: !--(?: [\s\S]*?--!?> | -?> | (?P<open_comment>[\s\S]*+) )
       | (?: [^>=]++ | =\s*+(?: "[^"]*+"?+ | '[^']*+'?+ )?+ )*+ (?: > | (?P<open_tag>\Z) )
     )""",
     re.VERBOSE,
