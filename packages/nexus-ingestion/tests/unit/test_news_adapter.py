@@ -23,7 +23,11 @@ from nexus_common.schemas.enums import EventType
 from nexus_common.schemas.health_alert import HealthAlert
 from nexus_common.schemas.market_event import MarketEvent
 from nexus_ingestion.adapters import news_adapter as news_adapter_module
-from nexus_ingestion.adapters.feed_parser import strip_invalid_char_refs
+from nexus_ingestion.adapters.feed_parser import (
+    FeedParseError,
+    parse_feed,
+    strip_invalid_char_refs,
+)
 from nexus_ingestion.adapters.news_adapter import NewsAdapter, _clean_text
 from nexus_ingestion.config import NewsSourceType
 from structlog.testing import capture_logs
@@ -401,7 +405,7 @@ class TestDedup:
     @pytest.mark.asyncio
     async def test_duplicate_url_not_emitted(self, adapter: NewsAdapter, events: list) -> None:
         """_poll_rss must not emit the same URL twice across two polls."""
-        feed = MagicMock()
+        feed = MagicMock(entry_count=0)
         feed.entries = [_make_rss_entry(link="https://example.com/1")]
         adapter._session = _make_rss_session()
 
@@ -413,7 +417,7 @@ class TestDedup:
 
     @pytest.mark.asyncio
     async def test_dedup_uses_resolved_url(self, adapter: NewsAdapter, events: list) -> None:
-        feed = MagicMock()
+        feed = MagicMock(entry_count=0)
         feed.entries = [
             _make_rss_entry(title="Relative", link="/a"),
             _make_rss_entry(title="Absolute", link="https://example.com/a"),
@@ -429,7 +433,7 @@ class TestDedup:
     async def test_bad_link_is_malformed_and_does_not_stop_the_poll(
         self, adapter: NewsAdapter, events: list
     ) -> None:
-        feed = MagicMock()
+        feed = MagicMock(entry_count=0)
         feed.entries = [
             _make_rss_entry(title="Bad", link="feed:abc"),
             _make_rss_entry(title="Good", link="https://example.com/good"),
@@ -444,7 +448,7 @@ class TestDedup:
 
     @pytest.mark.asyncio
     async def test_bad_link_counted_once_across_polls(self, adapter: NewsAdapter) -> None:
-        feed = MagicMock()
+        feed = MagicMock(entry_count=0)
         feed.entries = [
             _make_rss_entry(title="Bad", link="feed:abc"),
             _make_rss_entry(title="Empty", link=""),
@@ -482,7 +486,7 @@ class TestDedup:
     async def test_bad_link_with_entry_id_counted_once(self, adapter: NewsAdapter) -> None:
         entry = _make_rss_entry(link="")
         entry.id = "guid-1"
-        feed = MagicMock()
+        feed = MagicMock(entry_count=0)
         feed.entries = [entry]
         adapter._session = _make_rss_session()
 
@@ -496,7 +500,7 @@ class TestDedup:
     async def test_rejected_link_does_not_block_a_valid_url(
         self, adapter: NewsAdapter, events: list
     ) -> None:
-        feed = MagicMock()
+        feed = MagicMock(entry_count=0)
         feed.entries = [_make_rss_entry(title="Bad", link="feed:abc")]
         adapter._session = _make_rss_session()
         with patch("nexus_ingestion.adapters.news_adapter.parse_feed", return_value=feed):
@@ -517,7 +521,7 @@ class TestDedup:
         a, b, c = (f"https://example.com/{name}" for name in "abc")
         polls = []
         for urls in ([a, b, c], [a], [c]):
-            feed = MagicMock()
+            feed = MagicMock(entry_count=0)
             feed.entries = [_make_rss_entry(link=url) for url in urls]
             polls.append(feed)
 
@@ -578,7 +582,7 @@ class TestAlertTransitions:
         self, adapter: NewsAdapter, alerts: list
     ) -> None:
         """NEWS_SOURCE_RECOVERED must fire exactly once when fetch succeeds after a failure."""
-        feed = MagicMock()
+        feed = MagicMock(entry_count=0)
         feed.entries = []
 
         # First poll — success (source starts up, no alert)
@@ -601,7 +605,7 @@ class TestAlertTransitions:
     @pytest.mark.asyncio
     async def test_no_alert_on_continued_success(self, adapter: NewsAdapter, alerts: list) -> None:
         """No health alerts must be emitted when the source remains up across polls."""
-        feed = MagicMock()
+        feed = MagicMock(entry_count=0)
         feed.entries = []
         adapter._session = _make_rss_session(status=200)
 
@@ -1279,3 +1283,54 @@ async def test_empty_entries_are_counted_once_each(adapter: NewsAdapter) -> None
         await adapter._poll_rss()
 
     assert adapter.health.malformed_by_reason == {"missing_url": 3}
+
+
+class TestParserOutputBound:
+    """The document's xml:base is repeated in every relative link, so parsing can grow a feed."""
+
+    async def test_long_xml_base_does_not_multiply_the_output(self, adapter: NewsAdapter) -> None:
+        items = "".join(f"<item><title>t</title><link>/{i}</link></item>" for i in range(1000))
+        base = f"https://news.example:{'0' * 20_000}443/"
+        body = _feed_of(items, f'xml:base="{base}"')
+
+        feed = await parse_feed(body, "", timeout=10)
+
+        assert feed.entry_count == 1000
+        assert len(feed.entries) == 500
+        assert {len(entry.link) for entry in feed.entries} == {2049}
+
+        adapter._session = _make_rss_session(body=body)
+        with capture_logs() as logs:
+            await adapter._poll_rss()
+            await adapter._poll_rss()
+
+        # Cut links that differ only in the removed part are still separate entries.
+        assert adapter.health.malformed_by_reason == {"missing_url": 500}
+        assert [r["entries"] for r in logs if r["event"] == "rss_feed_cut"] == [1000, 1000]
+
+    async def test_long_texts_are_cut_and_still_told_apart(self, adapter: NewsAdapter) -> None:
+        text = "x" * 50_000
+        items = "".join(
+            f"<item><title>{text}{i}</title><description>{text}</description>"
+            f"<content:encoded>{text}</content:encoded></item>"
+            for i in range(3)
+        )
+        body = _feed_of(items, 'xmlns:content="http://purl.org/rss/1.0/modules/content/"')
+
+        feed = await parse_feed(body, "", timeout=10)
+
+        for entry in feed.entries:
+            texts = [entry.title, entry.summary, *(part["value"] for part in entry.content)]
+            assert max(map(len, texts)) <= 16_000
+
+        adapter._session = _make_rss_session(body=body)
+        await adapter._poll_rss()
+        await adapter._poll_rss()
+        assert adapter.health.malformed_by_reason == {"missing_url": 3}
+
+    async def test_parser_memory_is_limited(self) -> None:
+        items = "<item><title>t</title><link>/a</link></item>" * 2000
+        body = _feed_of(items, f'xml:base="https://news.example/{"a" * 1_000_000}/"')
+
+        with pytest.raises(FeedParseError, match="MemoryError"):
+            await parse_feed(body, "", timeout=30)

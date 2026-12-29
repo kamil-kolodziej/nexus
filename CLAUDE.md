@@ -118,8 +118,9 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
 - **Feed parsing**: feedparser runs only in a child process (`adapters/feed_parser.py`, started as a script), because
   its regular expressions can hold the GIL for minutes on a small hostile body. The child is killed after 10 s
   (`parse_timeout`, includes its start) and on cancellation; a timeout is a source failure like a failed fetch. Tests
-  replace `news_adapter.parse_feed`; a patch of `feedparser` does not reach the child. At most 500 entries are
-  processed per poll (`rss_feed_cut` is logged when a feed has more). The dedup store holds SHA-256 digests.
+  replace `news_adapter.parse_feed`; a patch of `feedparser` does not reach the child. The child
+  returns at most 500 entries (`rss_feed_cut` is logged when a feed has more) with every field cut, because parsing can
+  multiply the size of a feed, and its address space is limited to 512 MB. The dedup store holds SHA-256 digests.
 - **Redis**: Streams only (`XADD` with approximate `MAXLEN`); no Pub/Sub, no key/value state. Ingestion's
   `RedisPublisher` buffers in a bounded deque on failure and when a `publish` call is cancelled. While a backlog
   exists, `publish` only appends to it; a background task drains it oldest first, in pipelines of at most 500

@@ -20,7 +20,7 @@ from nexus_common.schemas.health_alert import HealthAlert
 from nexus_common.schemas.market_event import MAX_ARTICLE_URL_CHARS, MarketEvent
 
 from nexus_ingestion.adapters.base import BaseAdapter
-from nexus_ingestion.adapters.feed_parser import parse_feed
+from nexus_ingestion.adapters.feed_parser import MAX_ENTRIES, parse_feed
 from nexus_ingestion.config import NewsSourceType
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
@@ -41,7 +41,6 @@ _RAW_CHARS_PER_KEPT_CHAR = 16
 _SKIPPED_TAGS = frozenset({"script", "style"})
 _DEFAULT_MAX_FEED_BYTES = 5 * 1024 * 1024
 _READ_CHUNK_BYTES = 64 * 1024
-_MAX_ENTRIES_PER_POLL = 500
 _DEFAULT_PARSE_TIMEOUT = 10.0  # seconds, including the start of the parser process
 
 
@@ -282,18 +281,16 @@ class NewsAdapter(BaseAdapter):
 
         await self._emit_source_recovered_alert()
 
-        entries = feed.entries
-        if len(entries) > _MAX_ENTRIES_PER_POLL:
+        if feed.entry_count > MAX_ENTRIES:
             self._logger.warning(
                 "rss_feed_cut",
                 source_name=self._source_name,
-                entries=len(entries),
-                limit=_MAX_ENTRIES_PER_POLL,
+                entries=feed.entry_count,
+                limit=MAX_ENTRIES,
             )
-            entries = entries[:_MAX_ENTRIES_PER_POLL]
 
         empty_entries = 0
-        for entry in entries:
+        for entry in feed.entries:
             url = self._resolve_link(entry)
             if url is None:
                 if self._rejected_key(entry) is None:
@@ -346,6 +343,7 @@ class NewsAdapter(BaseAdapter):
         texts = [getattr(entry, "title", ""), getattr(entry, "summary", "")]
         if isinstance(content, list):
             texts += [part.get("value", "") for part in content]
+        texts.append(getattr(entry, "texts_digest", ""))
         return f"rejected-content:{texts!r}" if any(texts) else None
 
     def _resolve_link(self, entry: Any) -> str | None:

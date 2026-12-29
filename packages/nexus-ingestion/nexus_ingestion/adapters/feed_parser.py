@@ -8,18 +8,26 @@ runs it as a script.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import math
 import re
+import resource
 import signal
 import sys
 from types import SimpleNamespace
 from typing import Any
 
 _CHAR_REF_RE = re.compile(rb"&#(?:[xX]([0-9A-Fa-f]{1,8})|([0-9]{1,10}));")
-# The entry fields the adapter reads.
-_TEXT_FIELDS = ("title", "summary", "link", "id")
+MAX_ENTRIES = 500
+# Parsing can multiply the size of a feed (a long xml:base is repeated in every relative link), so
+# the child cuts what it returns. The adapter reads no more than this of a text.
+_MAX_TEXT_CHARS = 16_000
+# One more than the longest article URL, so the adapter still rejects a link that was cut.
+_MAX_LINK_CHARS = 2049
+# A feed of 5 MB, the adapter's default limit, needs up to about 160 MB.
+_MAX_CHILD_MEMORY = 512 * 1024 * 1024
 
 
 class FeedParseError(Exception):
@@ -31,7 +39,7 @@ class FeedParseError(Exception):
 
 
 async def parse_feed(raw: bytes, content_type: str, *, timeout: float) -> SimpleNamespace:  # noqa: ASYNC109
-    """Return the feed's `version` and `entries`.
+    """Return the feed's `version`, its first `MAX_ENTRIES` `entries` and the full `entry_count`.
 
     Raises `TimeoutError` after `timeout` seconds and `FeedParseError` when the parser fails.
     The child is gone when this returns, raises or is cancelled.
@@ -63,6 +71,7 @@ async def parse_feed(raw: bytes, content_type: str, *, timeout: float) -> Simple
         raise FeedParseError(result["error"])
     return SimpleNamespace(
         version=result["version"],
+        entry_count=result["entry_count"],
         entries=[SimpleNamespace(**entry) for entry in result["entries"]],
     )
 
@@ -87,10 +96,33 @@ def strip_invalid_char_refs(raw: bytes) -> bytes:
     return _CHAR_REF_RE.sub(repl, raw)
 
 
+def _digest(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _cut_link(value: str) -> str:
+    """Cut a link or id; the digest at its end keeps two long ones apart."""
+    value = value.strip()
+    if len(value) <= _MAX_LINK_CHARS:
+        return value
+    digest = _digest(value)
+    return value[: _MAX_LINK_CHARS - len(digest)] + digest
+
+
 def _entry_fields(entry: Any) -> dict[str, Any]:
-    fields = {name: getattr(entry, name) for name in _TEXT_FIELDS if hasattr(entry, name)}
-    if hasattr(entry, "content"):
-        fields["content"] = [{"value": part.get("value", "")} for part in entry.content]
+    """The fields the adapter reads, each of a bounded size."""
+    fields: dict[str, Any] = {
+        name: _cut_link(getattr(entry, name)) for name in ("link", "id") if hasattr(entry, name)
+    }
+    texts = {name: getattr(entry, name) for name in ("title", "summary") if hasattr(entry, name)}
+    fields |= {name: text[:_MAX_TEXT_CHARS] for name, text in texts.items()}
+    contents = [part.get("value", "") for part in getattr(entry, "content", [])]
+    if contents:
+        fields["content"] = [{"value": contents[0][:_MAX_TEXT_CHARS]}]
+    # What was left out still tells entries without a link and id apart.
+    full = [*texts.values(), *contents]
+    if any(contents[1:]) or any(len(text) > _MAX_TEXT_CHARS for text in full):
+        fields["texts_digest"] = _digest("".join(map(_digest, full)))
     if getattr(entry, "published_parsed", None):
         fields["published_parsed"] = list(entry.published_parsed)
     return fields
@@ -104,13 +136,18 @@ def _parse(raw: bytes, content_type: str) -> dict[str, Any]:
     feed = feedparser.parse(
         io.BytesIO(strip_invalid_char_refs(raw)), response_headers={"content-type": content_type}
     )
-    return {"version": feed.version, "entries": [_entry_fields(e) for e in feed.entries]}
+    return {
+        "version": feed.version,
+        "entry_count": len(feed.entries),
+        "entries": [_entry_fields(e) for e in feed.entries[:MAX_ENTRIES]],
+    }
 
 
 def _child_main() -> None:
     content_type, max_seconds = sys.argv[1:]
     # The parent kills this process at its deadline; the alarm ends it when the parent died first.
     signal.alarm(int(max_seconds))
+    resource.setrlimit(resource.RLIMIT_AS, (_MAX_CHILD_MEMORY, _MAX_CHILD_MEMORY))
     try:
         result = _parse(sys.stdin.buffer.read(), content_type)
     except Exception as e:
