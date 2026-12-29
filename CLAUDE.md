@@ -219,4 +219,6 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
 
 ## Documentation
 
+- `docs/events.md` is the public description of streams, payloads, alerts and delivery. Update it in the same change as
+  the code.
 - When a feature is delivered, move it from "Roadmap" to "What works today" in `README.md` in the same change.

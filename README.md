@@ -35,6 +35,7 @@ flowchart LR
 ```
 
 Nothing in this repository reads `nexus:market-events` or `nexus:sentiment-events` yet; the strategy layer will.
+[docs/events.md](docs/events.md) describes every stream, event and alert, and the delivery guarantees.
 
 Engineering highlights:
 
