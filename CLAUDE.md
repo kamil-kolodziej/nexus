@@ -81,7 +81,7 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   `payload: dict`. The envelope does **not** validate the payload: consumers call `event.validated_payload()` or
   `Model.model_validate(event.payload)`. Payload models enforce finite numbers (no `NaN` or `Infinity`); `Tick`
   ask ≥ bid > 0; `OrderBookUpdate` bids descending, asks ascending; `Candle` high/low bounds; `NewsArticle` http(s)
-  URL without whitespace or control characters and `body_summary` ≤ 1000 chars;
+  URL without whitespace or control characters, at most 2048 characters, and `body_summary` ≤ 1000 chars;
   `SentimentScore` score in [-1, 1], confidence in [0, 1], `asset` `None` or non-empty, `model_id` without `/`.
 - **Wire format**: `to_redis_fields()` / `from_redis_fields()` give a flat `str` map (`asset=None` ↔ `""`, payload
   as JSON). Syrupy snapshots in `tests/contract/__snapshots__/` pin it; a snapshot diff is a breaking change.
@@ -115,6 +115,11 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   earlier alert is still open.
   The count of a failed stream is cleared only by its next update, so a stream that failed on a rarely traded asset
   keeps the adapter unhealthy until data arrives.
+- **Feed parsing**: feedparser runs only in a child process (`adapters/feed_parser.py`, started as a script), because
+  its regular expressions can hold the GIL for minutes on a small hostile body. The child is killed after 10 s
+  (`parse_timeout`, includes its start) and on cancellation; a timeout is a source failure like a failed fetch. Tests
+  replace `news_adapter.parse_feed`; a patch of `feedparser` does not reach the child. At most 500 entries are
+  processed per poll (`rss_feed_cut` is logged when a feed has more). The dedup store holds SHA-256 digests.
 - **Redis**: Streams only (`XADD` with approximate `MAXLEN`); no Pub/Sub, no key/value state. Ingestion's
   `RedisPublisher` buffers in a bounded deque on failure and when a `publish` call is cancelled. While a backlog
   exists, `publish` only appends to it; a background task drains it oldest first, in pipelines of at most 500
@@ -168,10 +173,11 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   are logged without credentials or query string. Log lines never contain a feed URL (it can carry an API token): log
   `source_name`, and for a failed fetch or parse the exception type and status, never its text (aiohttp quotes the URL
   in it). For the same reason `NewsSourceConfig.url` is left out of the `repr`, and relative entry links are resolved
-  against the feed URL without its user info and query. The same holds for an exchange or adapter failure: log
-  `error_type`, never the text or `exc_info`, because ccxt quotes the signed request URL. Handle such an error after
-  leaving its `except` block: an exception raised inside it is chained to the first one, and its traceback quotes both.
-  Mark deliberate dev credentials `# pragma: allowlist secret` (detect-secrets, `.secrets.baseline`).
+  against the feed URL without its user info and query; the same values are removed from links that got them from the
+  document's `xml:base`. The same holds for an exchange or adapter failure: log `error_type`, never the text or
+  `exc_info`, because ccxt quotes the signed request URL. Handle such an error after leaving its `except` block: an
+  exception raised inside it is chained to the first one, and its traceback quotes both. Mark deliberate dev
+  credentials `# pragma: allowlist secret` (detect-secrets, `.secrets.baseline`).
 - **Tests** per package: `tests/unit/` (mocked), `tests/contract/` (syrupy), `tests/integration/` (testcontainers
   starts its own containers; the compose stack is not needed). `tests/pipeline/` in the repository root runs both
   services together: RSS document → Redis → score → TimescaleDB. TimescaleDB tests take the `schema_dsn` fixture of
