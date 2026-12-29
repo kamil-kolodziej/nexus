@@ -123,10 +123,10 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   (`parse_timeout`, includes its start) and on cancellation; a timeout is a source failure like a failed fetch. Tests
   replace `news_adapter.parse_feed`; a patch of `feedparser` does not reach the child. The child
   returns at most 500 entries (`rss_feed_cut` is logged when a feed has more) with every field cut, because parsing can
-  multiply the size of a feed, and its address space is limited to 512 MB. The dedup stores hold SHA-256 digests. A link counts as published only
-  once its article was handed to `event_callback`. Broken entries with a usable link are kept in a second store of the
-  same size (link digest → digest of the normalized input), so each is counted once and normalized again only when it
-  changes.
+  multiply the size of a feed, and its address space is limited to 512 MB. The dedup stores hold SHA-256 digests. A
+  link counts as published only once its article was handed to `event_callback`. Broken entries with a usable link are
+  kept in a second store of the same size (link digest → input digest), so each is counted once and normalized again
+  only when its texts change or its date becomes usable or unusable.
 - **Redis**: Streams only (`XADD` with approximate `MAXLEN`); no Pub/Sub, no key/value state. Ingestion's
   `RedisPublisher` buffers in a bounded deque on failure and when a `publish` call is cancelled. While a backlog
   exists, `publish` only appends to it; a background task drains it oldest first, in pipelines of at most 500
@@ -181,11 +181,11 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   `source_name`, and for a failed fetch or parse the exception type and status, never its text (aiohttp quotes the URL
   in it). For the same reason `NewsSourceConfig.url` is left out of the `repr`, and relative entry links are resolved
   against the feed URL without its user info and query; the same values are removed from links that got them from the
-  document's `xml:base`. An unknown key in a news source is named in the error only when it looks like a setting name
-  (`nexus_common.config.loggable_name`). The same holds for an exchange or adapter failure: log `error_type`, never the text or
+  document's `xml:base`. The same holds for an exchange or adapter failure: log `error_type`, never the text or
   `exc_info`, because ccxt quotes the signed request URL. Handle such an error after leaving its `except` block: an
   exception raised inside it is chained to the first one, and its traceback quotes both. Mark deliberate dev
-  credentials `# pragma: allowlist secret` (detect-secrets, `.secrets.baseline`).
+  credentials `# pragma: allowlist secret` (detect-secrets, `.secrets.baseline`). An unknown key
+  in a news source is named in the error only when it looks like a setting name (`nexus_common.config.loggable_name`).
 - **Tests** per package: `tests/unit/` (mocked), `tests/contract/` (syrupy), `tests/integration/` (testcontainers
   starts its own containers; the compose stack is not needed). `tests/pipeline/` in the repository root runs both
   services together: RSS document → Redis → score → TimescaleDB. TimescaleDB tests take the `schema_dsn` fixture of

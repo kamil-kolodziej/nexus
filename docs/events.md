@@ -100,13 +100,14 @@ Limits of each poll (every 300 s by default):
 - An entry without a title or a usable link, or with a link over 2,048 characters, is dropped as malformed.
   It is counted once, not on every poll. A broken entry with a usable link is published if a later poll finds it
   fixed.
-- Headline and summary are cut between words. A field whose raw value is over 16 times its limit is cut before the
-  markup is removed; if the remaining text is within the limit, its last word is dropped.
+- Headline and summary are cut between words. A field whose raw value reaches 16 times its limit is cut there before
+  the markup is removed; if the remaining text is within the limit, its last word is dropped.
 
-Each source remembers, in memory, the last 10,000 links it published and publishes a link once. A link counts as
-published once the article was handed to the publisher, also when the publisher only buffers it; if handing it over
-fails, the next poll tries again, which can duplicate the `market_events` row. Events dropped by a full buffer or lost
-on stop are not sent again. After a restart of the service the articles still in the feed are published again.
+Each source publishes a link once. It remembers, in memory, the last 10,000 links it published (entries without a
+usable link take places in the same memory). A link counts as published once the article was handed to the
+publisher, also when the publisher only buffers it; if handing it over fails, the next poll tries again, which can
+duplicate the `market_events` row. Events dropped by a full buffer or lost on stop are not sent again. After a
+restart of the service the articles still in the feed are published again.
 
 ## Sentiment events
 
