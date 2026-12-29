@@ -119,11 +119,14 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   The count of a failed stream is cleared only by its next update, so a stream that failed on a rarely traded asset
   keeps the adapter unhealthy until data arrives.
 - **Feed parsing**: feedparser runs only in a child process (`adapters/feed_parser.py`, started as a script), because
-  its regular expressions can hold the GIL for minutes on a small hostile body. The child is killed after 10 s
+  its regular expressions can hold the GIL for minutes on a small hostile body. The child is killed after 60 s
   (`parse_timeout`, includes its start) and on cancellation; a timeout is a source failure like a failed fetch. Tests
   replace `news_adapter.parse_feed`; a patch of `feedparser` does not reach the child. The child
   returns at most 500 entries (`rss_feed_cut` is logged when a feed has more) with every field cut, because parsing can
-  multiply the size of a feed, and its address space is limited to 512 MB. The dedup store holds SHA-256 digests.
+  multiply the size of a feed, and its address space is limited to 512 MB. The dedup stores hold SHA-256 digests. A link counts as published only
+  once its article was handed to `event_callback`. Broken entries with a usable link are kept in a second store of the
+  same size (link digest → digest of the normalized input), so each is counted once and normalized again only when it
+  changes.
 - **Redis**: Streams only (`XADD` with approximate `MAXLEN`); no Pub/Sub, no key/value state. Ingestion's
   `RedisPublisher` buffers in a bounded deque on failure and when a `publish` call is cancelled. While a backlog
   exists, `publish` only appends to it; a background task drains it oldest first, in pipelines of at most 500
@@ -178,7 +181,8 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   `source_name`, and for a failed fetch or parse the exception type and status, never its text (aiohttp quotes the URL
   in it). For the same reason `NewsSourceConfig.url` is left out of the `repr`, and relative entry links are resolved
   against the feed URL without its user info and query; the same values are removed from links that got them from the
-  document's `xml:base`. The same holds for an exchange or adapter failure: log `error_type`, never the text or
+  document's `xml:base`. An unknown key in a news source is named in the error only when it looks like a setting name
+  (`nexus_common.config.loggable_name`). The same holds for an exchange or adapter failure: log `error_type`, never the text or
   `exc_info`, because ccxt quotes the signed request URL. Handle such an error after leaving its `except` block: an
   exception raised inside it is chained to the first one, and its traceback quotes both. Mark deliberate dev
   credentials `# pragma: allowlist secret` (detect-secrets, `.secrets.baseline`).

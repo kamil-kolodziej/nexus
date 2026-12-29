@@ -58,7 +58,8 @@ Engineering highlights:
 
 ## Quick start
 
-You need Docker (with Compose). For development you also need [uv](https://docs.astral.sh/uv/).
+You need Docker (with Compose). For development you also need [uv](https://docs.astral.sh/uv/). Outside Docker the
+services need a Unix system: the ingestion service does not start on Windows.
 
 ```bash
 git clone https://github.com/kamil-kolodziej/nexus.git && cd nexus

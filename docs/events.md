@@ -45,7 +45,7 @@ numbers are finite, and a whole number can appear without a decimal point.
 | Field | Content |
 |---|---|
 | `bid`, `ask`, `last` | Prices > 0, `ask` ≥ `bid` |
-| `volume_24h` | ≥ 0: volume in the quote currency; if the exchange does not send it, in the base currency; otherwise 0 |
+| `volume_24h` | ≥ 0: volume in the quote currency. Without the exchange's quote volume it is the base volume times the volume-weighted average price, or times `last` when there is none; 0 if the exchange sends no volume |
 
 **`ORDER_BOOK_UPDATE`**: a snapshot of the top of the book, not a delta.
 
@@ -94,14 +94,19 @@ older than that.
 
 Limits of each poll (every 300 s by default):
 
-- The download may take 30 s and be 5 MB large. A child process parses the feed and is killed after 10 s. Beyond any
+- The download may take 30 s and be 5 MB large. A child process parses the feed and is killed after 60 s. Beyond any
   of these limits the poll fails and `NEWS_SOURCE_DOWN` is sent.
 - Only the first 500 entries of a feed are read. The rest is skipped with a log line, without an alert.
 - An entry without a title or a usable link, or with a link over 2,048 characters, is dropped as malformed.
-- Headline and summary are cut between words.
+  It is counted once, not on every poll. A broken entry with a usable link is published if a later poll finds it
+  fixed.
+- Headline and summary are cut between words. A field whose raw value is over 16 times its limit is cut before the
+  markup is removed; if the remaining text is within the limit, its last word is dropped.
 
-Each source remembers its last 10,000 links in memory and publishes a link once. After a restart of the service the
-articles still in the feed are published again.
+Each source remembers, in memory, the last 10,000 links it published and publishes a link once. A link counts as
+published once the article was handed to the publisher, also when the publisher only buffers it; if handing it over
+fails, the next poll tries again, which can duplicate the `market_events` row. Events dropped by a full buffer or lost
+on stop are not sent again. After a restart of the service the articles still in the feed are published again.
 
 ## Sentiment events
 
