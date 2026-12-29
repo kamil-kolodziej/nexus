@@ -1,7 +1,8 @@
 """Smoke test: the real images and `docker-compose.yml`, with a local RSS feed.
 
 One scenario: an article becomes a score on Redis and rows in TimescaleDB. It needs Docker with
-Compose 2.24 or newer. Run it with `uv run pytest tests/smoke`; a plain `uv run pytest` does not.
+Compose 2.24 or newer. Run it with `uv run pytest tests/smoke -p no:randomly` (the steps depend on
+each other); a plain `uv run pytest` does not.
 
 `SMOKE_PREFIX` is put in front of the Compose project name, so that two checkouts can run the
 test at the same time.

@@ -93,7 +93,7 @@ jobs:
       - name: Install packages
         run: uv sync --locked --all-packages --extra dev --no-default-groups
       - name: Run smoke test
-        run: uv run --no-sync pytest tests/smoke -q
+        run: uv run --no-sync pytest tests/smoke -p no:randomly -q
 
   # Audits exactly the versions pinned in uv.lock (including transitives, the dev tooling and
   # the [finbert] extra, so torch/transformers — a large CVE surface — are not skipped).

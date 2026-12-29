@@ -110,7 +110,7 @@ uv run pytest packages/nexus-ingestion/tests/contract packages/nexus-sentiment/t
 # integration and pipeline tests: need a Docker daemon, start their own containers, not the compose stack
 uv run pytest packages/nexus-ingestion/tests/integration packages/nexus-sentiment/tests/integration tests/pipeline
 # smoke test: needs Docker with Compose 2.24 or newer; builds the images and starts the whole stack
-uv run pytest tests/smoke
+uv run pytest tests/smoke -p no:randomly
 
 # dependency audit, as in CI
 uv export --locked --all-packages --all-extras --all-groups --no-emit-workspace --output-file requirements.lock.txt

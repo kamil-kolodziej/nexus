@@ -44,13 +44,13 @@ uv run pre-commit run --all-files                      # ruff, ruff-format, mypy
 uv run pytest                                          # all testpaths, including integration; not tests/smoke
 uv run pytest packages/nexus-common/tests packages/nexus-ingestion/tests/unit packages/nexus-sentiment/tests/unit   # no Docker
 uv run pytest tests/pipeline packages/nexus-ingestion/tests/integration packages/nexus-sentiment/tests/integration   # Docker daemon
-uv run pytest tests/smoke                              # builds and starts the whole Compose stack, needs Docker
+uv run pytest tests/smoke -p no:randomly             # builds and starts the whole Compose stack, needs Docker
 uv run pytest packages/nexus-ingestion/tests/contract packages/nexus-sentiment/tests/contract --snapshot-update      # intended format change
 uv run pytest "packages/nexus-ingestion/tests/unit/test_exchange_adapter.py::TestTickNormalization::test_valid_ticker_produces_tick_event"
 uv lock                                                # after any dependency change; CI runs `uv lock --check`
 ```
 
-Tests run in a random order (`pytest-randomly`), locally and in CI. The header prints the seed (`-q` hides it):
+Tests run in a random order (`pytest-randomly`), locally and in CI (except `tests/smoke`, whose steps depend on each other). The header prints the seed (`-q` hides it):
 `--randomly-seed=<n>` (or `last`) repeats that order, `-p no:randomly` keeps the order of the files.
 
 CI (`.github/workflows/ci.yml`) installs with `uv sync --locked`: `uv lock --check` and pre-commit, unit tests with
