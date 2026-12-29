@@ -41,7 +41,7 @@ _RAW_CHARS_PER_KEPT_CHAR = 16
 _SKIPPED_TAGS = frozenset({"script", "style"})
 _DEFAULT_MAX_FEED_BYTES = 5 * 1024 * 1024
 _READ_CHUNK_BYTES = 64 * 1024
-_DEFAULT_PARSE_TIMEOUT = 10.0  # seconds, including the start of the parser process
+_DEFAULT_PARSE_TIMEOUT = 60.0  # seconds, including the start of the parser process
 
 
 class _FeedTooLarge(Exception):
