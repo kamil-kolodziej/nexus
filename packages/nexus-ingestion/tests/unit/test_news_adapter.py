@@ -1252,3 +1252,14 @@ async def test_xml_base_does_not_put_the_feed_secrets_into_links(events: list) -
         "https://news.example/rss?page=2",
         "https://me:own@other.example/c?apikey=own",  # pragma: allowlist secret
     ]
+
+
+async def test_empty_entries_are_counted_once_each(adapter: NewsAdapter) -> None:
+    empty = "<item></item>"
+    good = "<item><title>n</title><link>https://example.com/{}</link></item>"
+    # Later polls bring new articles above the empty entries, which moves them down.
+    for items in (empty * 3, good.format(1) + empty * 3, good.format(2) + empty * 3):
+        adapter._session = _make_rss_session(body=_feed_of(items))
+        await adapter._poll_rss()
+
+    assert adapter.health.malformed_by_reason == {"missing_url": 3}

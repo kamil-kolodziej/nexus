@@ -282,10 +282,13 @@ class NewsAdapter(BaseAdapter):
             )
             entries = entries[:_MAX_ENTRIES_PER_POLL]
 
+        empty_entries = 0
         for entry in entries:
             url = self._resolve_link(entry)
             if url is None:
-                self._reject_entry(entry)
+                if self._rejected_key(entry) is None:
+                    empty_entries += 1
+                self._reject_entry(entry, empty_entries)
                 continue
             if not self._remember(url):
                 continue
@@ -304,16 +307,24 @@ class NewsAdapter(BaseAdapter):
             self._seen_urls.popitem(last=False)
         return True
 
-    def _reject_entry(self, entry: Any) -> None:
-        """Count an entry without a usable link once, however many polls it stays in the feed."""
-        if not self._remember(self._rejected_key(entry)):
+    def _reject_entry(self, entry: Any, empty_number: int = 1) -> None:
+        """Count an entry without a usable link once, however many polls it stays in the feed.
+
+        Nothing tells empty entries apart, so they are numbered among themselves: their position in
+        the feed would change with every new article.
+        """
+        key = self._rejected_key(entry) or f"rejected-empty:{empty_number}"
+        if not self._remember(key):
             return
         self.record_malformed("missing_url")
         self._logger.debug("rss_entry_bad_link", source_name=self._source_name)
 
     @staticmethod
-    def _rejected_key(entry: Any) -> str:
-        """Dedup key for an entry that has no usable link; it never starts with http(s)://."""
+    def _rejected_key(entry: Any) -> str | None:
+        """Dedup key for an entry that has no usable link; it never starts with http(s)://.
+
+        `None` for an entry without any link, id or text.
+        """
         link = getattr(entry, "link", "")
         entry_id = getattr(entry, "id", "")
         for value in (link, entry_id):
@@ -325,7 +336,7 @@ class NewsAdapter(BaseAdapter):
         texts = [getattr(entry, "title", ""), getattr(entry, "summary", "")]
         if isinstance(content, list):
             texts += [part.get("value", "") for part in content]
-        return f"rejected-content:{texts!r}"
+        return f"rejected-content:{texts!r}" if any(texts) else None
 
     def _resolve_link(self, entry: Any) -> str | None:
         """Return the entry link as an absolute http(s) URL, or `None` if it is unusable."""
