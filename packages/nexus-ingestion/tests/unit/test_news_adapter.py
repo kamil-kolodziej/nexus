@@ -13,6 +13,7 @@ import traceback
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
@@ -532,6 +533,150 @@ class TestDedup:
         # a was evicted by c and comes back; c is still remembered.
         assert [e.payload["url"] for e in events] == [a, b, c, a]
         assert len(adapter._seen_urls) == 2
+
+
+async def _poll_entries(adapter: NewsAdapter, *entries: object) -> None:
+    """Poll a feed that holds exactly these entries."""
+    feed = MagicMock(entry_count=len(entries))
+    feed.entries = list(entries)
+    adapter._session = _make_rss_session()
+    with patch("nexus_ingestion.adapters.news_adapter.parse_feed", return_value=feed):
+        await adapter._poll_rss()
+
+
+def _parsed_entry(
+    title: str = "Test Article",
+    link: str = "https://example.com/1",
+    summary: str = "Summary text",
+    published_parsed: tuple[int, ...] = (2026, 3, 22, 10, 15, 0, 0, 0, 0),
+) -> SimpleNamespace:
+    """An entry as `parse_feed` returns it: only the attributes the feed has."""
+    return SimpleNamespace(
+        title=title, link=link, summary=summary, published_parsed=published_parsed
+    )
+
+
+class TestRejectedLinks:
+    """A link counts as published only when its article was handed over."""
+
+    async def test_broken_entry_is_published_once_it_is_valid(
+        self, adapter: NewsAdapter, events: list
+    ) -> None:
+        await _poll_entries(adapter, _parsed_entry(title=""))
+        await _poll_entries(adapter, _parsed_entry(title="Fixed"))
+        await _poll_entries(adapter, _parsed_entry(title="Fixed"))
+
+        assert [e.payload["headline"] for e in events] == ["Fixed"]
+
+    async def test_broken_entry_is_counted_once_per_link(
+        self, adapter: NewsAdapter, events: list
+    ) -> None:
+        await _poll_entries(adapter, _parsed_entry(title=""))
+        await _poll_entries(adapter, _parsed_entry(title=""))
+        await _poll_entries(adapter, _parsed_entry(title="", summary="Other text"))
+
+        assert events == []
+        assert adapter.health.malformed_by_reason == {"missing_title": 1}
+
+    async def test_invalid_payload_is_counted_once_per_link(
+        self, adapter: NewsAdapter, events: list
+    ) -> None:
+        # A lone surrogate passes the link check but not the NewsArticle model.
+        for summary in ("one", "one", "two"):
+            entry = _parsed_entry(link="https://example.com/\ud800", summary=summary)
+            await _poll_entries(adapter, entry)
+
+        assert events == []
+        assert adapter.health.malformed_by_reason == {"invalid_payload": 1}
+
+    async def test_unchanged_broken_entry_is_not_normalized_again(
+        self, adapter: NewsAdapter, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fed: list[str] = []
+        original = news_adapter_module._TextExtractor.feed
+
+        def spy(self: news_adapter_module._TextExtractor, data: str) -> None:
+            fed.append(data)
+            original(self, data)
+
+        monkeypatch.setattr(news_adapter_module._TextExtractor, "feed", spy)
+
+        await _poll_entries(adapter, _parsed_entry(title="<br>"))
+        cleaned = len(fed)
+        await _poll_entries(adapter, _parsed_entry(title="<br>"))
+
+        assert cleaned > 0
+        assert len(fed) == cleaned
+
+    async def test_broken_entry_fixed_by_its_date_is_published(
+        self, adapter: NewsAdapter, events: list
+    ) -> None:
+        past_datetime = (10**6, 1, 1, 0, 0, 0, 0, 0, 0)
+        await _poll_entries(adapter, _parsed_entry(published_parsed=past_datetime))
+        assert adapter.health.malformed_by_reason == {"normalize_error": 1}
+
+        await _poll_entries(adapter, _parsed_entry())
+
+        assert [e.payload["headline"] for e in events] == ["Test Article"]
+
+    async def test_rejected_links_are_bounded_and_keep_published_ones(
+        self, adapter: NewsAdapter, events: list
+    ) -> None:
+        adapter._seen_urls_max = 2
+        good = _parsed_entry(link="https://example.com/good")
+        x, y, z = (_parsed_entry(title="", link=f"https://example.com/{n}") for n in "xyz")
+
+        await _poll_entries(adapter, good)
+        await _poll_entries(adapter, x, y, z)  # z evicts x
+        await _poll_entries(adapter, good)
+        await _poll_entries(adapter, z)
+        assert adapter.health.malformed_by_reason == {"missing_title": 3}
+        await _poll_entries(adapter, x)
+
+        assert adapter.health.malformed_by_reason == {"missing_title": 4}
+        assert len(events) == 1
+
+
+class TestPublishFailure:
+    async def test_failed_article_is_retried_and_the_others_are_processed(
+        self, alerts: list
+    ) -> None:
+        published: list[str] = []
+        failing = True
+
+        def publish(event: MarketEvent) -> None:
+            if failing and event.payload["headline"] != "good":
+                raise RuntimeError("secret detail")
+            published.append(event.payload["headline"])
+
+        adapter = NewsAdapter(
+            "srv",
+            "https://example.com/feed.xml",
+            event_callback=publish,
+            health_callback=alerts.append,
+        )
+        entries = [
+            _parsed_entry(title=name, link=f"https://example.com/{name}")
+            for name in ("bad", "good", "worse")
+        ]
+
+        with capture_logs() as logs:
+            await _poll_entries(adapter, *entries)
+
+        assert published == ["good"]
+        (record,) = [r for r in logs if r["event"] == "news_publish_failed"]
+        assert record["failures"] == 2
+        assert record["source_name"] == "srv"
+        assert record["error_type"] == "RuntimeError"
+        assert not any("secret detail" in str(value) for value in record.values()), record
+        assert adapter.health.error_count == 1
+        assert alerts == []
+
+        failing = False
+        await _poll_entries(adapter, *entries)
+        await _poll_entries(adapter, *entries)
+
+        assert published == ["good", "bad", "worse"]
 
 
 class TestHTTPFailureHandling:

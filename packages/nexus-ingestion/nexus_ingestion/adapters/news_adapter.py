@@ -44,6 +44,21 @@ _READ_CHUNK_BYTES = 64 * 1024
 _DEFAULT_PARSE_TIMEOUT = 60.0  # seconds, including the start of the parser process
 
 
+def _digest(value: str) -> bytes:
+    return hashlib.sha256(value.encode("utf-8", "surrogatepass")).digest()
+
+
+def _input_digest(entry: Any) -> bytes:
+    """Digest of everything normalization reads from an entry with a usable link."""
+    content = getattr(entry, "content", None)
+    values = [
+        getattr(entry, name, None)
+        for name in ("title", "summary", "texts_digest", "published_parsed")
+    ]
+    values.append(content[0] if isinstance(content, list) and content else None)
+    return _digest(repr(values))
+
+
 class _FeedTooLarge(Exception):
     """The response body is larger than the configured limit."""
 
@@ -175,6 +190,9 @@ class NewsAdapter(BaseAdapter):
         # A key is a SHA-256 digest, so its size does not depend on the feed.
         self._seen_urls: OrderedDict[bytes, None] = OrderedDict()
         self._seen_urls_max = 10_000
+        # Broken entries, already counted as malformed: link digest -> digest of what was
+        # normalized. A store of its own, so they cannot push published links out of the one above.
+        self._rejected_links: OrderedDict[bytes, bytes] = OrderedDict()
         self._running = False
         self._stopping = False  # set by stop(): errors after it are part of the shutdown
         self._source_was_up: bool = True
@@ -290,6 +308,7 @@ class NewsAdapter(BaseAdapter):
             )
 
         empty_entries = 0
+        publish_failures: list[dict[str, Any]] = []
         for entry in feed.entries:
             url = self._resolve_link(entry)
             if url is None:
@@ -297,22 +316,56 @@ class NewsAdapter(BaseAdapter):
                     empty_entries += 1
                 self._reject_entry(entry, empty_entries)
                 continue
-            if not self._remember(url):
-                continue
+            try:
+                await self._publish_entry(entry, url)
+            except Exception as e:  # the link is not remembered, so the next poll tries again
+                if self._stopping:  # part of the shutdown: run() ends on it
+                    raise
+                publish_failures.append(_error_fields(e))
 
-            event = self._normalize_entry(entry, url)
-            if event:
-                await self._emit_event(event)
+        if publish_failures:
+            self._logger.warning(
+                "news_publish_failed",
+                source_name=self._source_name,
+                failures=len(publish_failures),
+                **publish_failures[-1],
+            )
+            self.record_error()
+
+    async def _publish_entry(self, entry: Any, url: str) -> None:
+        """Emit the article of an entry unless its link was published already.
+
+        The link is remembered only once the article was handed over; an error from handing it
+        over propagates.
+        """
+        link = _digest(url)
+        if link in self._seen_urls:
+            return
+        input_digest = _input_digest(entry)
+        rejected_input = self._rejected_links.get(link)
+        if rejected_input == input_digest:  # cleaning markup is costly: not twice
+            return
+        counted = rejected_input is not None
+        event = self._normalize_entry(entry, url, count_malformed=not counted)
+        if event and await self._emit_event(event, count_malformed=not counted):
+            self._add_bounded(self._seen_urls, link, None)
+            self._rejected_links.pop(link, None)
+        else:
+            self._add_bounded(self._rejected_links, link, input_digest)
 
     def _remember(self, key: str) -> bool:
         """Add a key to the bounded dedup store; return whether it was new."""
-        digest = hashlib.sha256(key.encode("utf-8", "surrogatepass")).digest()
+        digest = _digest(key)
         if digest in self._seen_urls:
             return False
-        self._seen_urls[digest] = None
-        if len(self._seen_urls) > self._seen_urls_max:
-            self._seen_urls.popitem(last=False)
+        self._add_bounded(self._seen_urls, digest, None)
         return True
+
+    def _add_bounded[V](self, store: OrderedDict[bytes, V], key: bytes, value: V) -> None:
+        """Add to one of the dedup stores, evicting its oldest entry past the cap."""
+        store[key] = value
+        if len(store) > self._seen_urls_max:
+            store.popitem(last=False)
 
     def _reject_entry(self, entry: Any, empty_number: int = 1) -> None:
         """Count an entry without a usable link once, however many polls it stays in the feed.
@@ -377,15 +430,19 @@ class NewsAdapter(BaseAdapter):
             parts = parts._replace(query="")
         return urlunsplit(parts)
 
-    def _normalize_entry(self, entry: Any, url: str | None = None) -> MarketEvent | None:
+    def _normalize_entry(
+        self, entry: Any, url: str | None = None, *, count_malformed: bool = True
+    ) -> MarketEvent | None:
         """Normalize a feedparser entry to a MarketEvent.
 
-        `url` is the already resolved link; it is resolved here when not given.
+        `url` is the already resolved link; it is resolved here when not given. A broken entry
+        is not counted when `count_malformed` is false.
         """
         try:
             headline = _clean_text(getattr(entry, "title", ""), _MAX_HEADLINE_CHARS)
             if not headline:
-                self.record_malformed("missing_title")
+                if count_malformed:
+                    self.record_malformed("missing_title")
                 return None
 
             summary = _clean_text(getattr(entry, "summary", ""), _MAX_SUMMARY_CHARS)
@@ -397,7 +454,8 @@ class NewsAdapter(BaseAdapter):
             if url is None:
                 url = self._resolve_link(entry)
             if url is None:
-                self.record_malformed("missing_url")
+                if count_malformed:
+                    self.record_malformed("missing_url")
                 return None
 
             # Parse published date
@@ -422,7 +480,8 @@ class NewsAdapter(BaseAdapter):
                 },
             )
         except Exception:
-            self.record_malformed("normalize_error")
+            if count_malformed:
+                self.record_malformed("normalize_error")
             self._logger.debug("normalize_rss_entry_failed", exc_info=True)
             return None
 

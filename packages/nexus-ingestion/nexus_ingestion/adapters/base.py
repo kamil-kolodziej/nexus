@@ -135,12 +135,16 @@ class BaseAdapter(abc.ABC):
         self._drop_log_state[reason] = (now, 0)
         self._logger.warning(event, reason=reason, dropped=dropped, **fields)
 
-    async def _emit_event(self, event: MarketEvent) -> bool:
-        """Validate, count and forward an event. Returns False if it was dropped as malformed."""
+    async def _emit_event(self, event: MarketEvent, *, count_malformed: bool = True) -> bool:
+        """Validate, count and forward an event. Returns False if it was dropped as malformed.
+
+        A dropped event is not counted when `count_malformed` is false (it was counted before).
+        """
         try:
             event.validated_payload()
         except ValueError as exc:  # pydantic.ValidationError is a ValueError
-            self.record_malformed("invalid_payload")
+            if count_malformed:
+                self.record_malformed("invalid_payload")
             _logger.debug(
                 "payload_validation_failed",
                 adapter_id=self._adapter_id,
