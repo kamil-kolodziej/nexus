@@ -13,6 +13,7 @@ from nexus_common.schemas.enums import EventType
 from nexus_common.schemas.timestamps import to_utc
 
 _URL_RE = re.compile(r"https?://[^\s\x00-\x1f\x7f]+", re.IGNORECASE)
+MAX_ARTICLE_URL_CHARS = 2048
 # Bounded so that int() of a part cannot fail on a huge number
 _SEMVER_RE = re.compile(r"^\d{1,9}\.\d{1,9}\.\d{1,9}$")
 
@@ -118,7 +119,7 @@ class NewsArticle(BaseModel):
 
     headline: str = Field(min_length=1)
     body_summary: str = Field(max_length=1000)
-    url: str = Field(min_length=1)
+    url: str = Field(min_length=1, max_length=MAX_ARTICLE_URL_CHARS)
     source_name: str = Field(min_length=1)
     published_at: datetime
     related_assets: list[str] = Field(default_factory=list)

@@ -388,6 +388,21 @@ class TestNewsArticleProperties:
         assert article.headline == "Bitcoin Surges"
         assert article.related_assets == ["BTC/USDT"]
 
+    def test_url_max_length(self) -> None:
+        def article(url: str) -> NewsArticle:
+            return NewsArticle(
+                headline="Test",
+                body_summary="",
+                url=url,
+                source_name="test",
+                published_at=datetime.now(UTC),
+            )
+
+        longest = "https://example.com/" + "a" * 2028  # 2,048 characters
+        assert article(longest).url == longest
+        with pytest.raises(ValueError, match="at most 2048 characters"):
+            article(longest + "a")
+
     def test_invalid_url_raises_validation_error(self) -> None:
         """url must start with http:// or https:// — bare strings rejected."""
         with pytest.raises(ValueError):

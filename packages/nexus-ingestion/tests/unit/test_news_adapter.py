@@ -511,7 +511,7 @@ class TestDedup:
 
         # a was evicted by c and comes back; c is still remembered.
         assert [e.payload["url"] for e in events] == [a, b, c, a]
-        assert list(adapter._seen_urls) == [c, a]
+        assert len(adapter._seen_urls) == 2
 
 
 class TestHTTPFailureHandling:
@@ -1163,3 +1163,68 @@ class TestParseDeadline:
             await asyncio.wait_for(poll, timeout=2)
 
         assert not _has_child_process()
+
+
+def _feed_of(items: str, rss_attributes: str = "") -> bytes:
+    return (
+        f'<rss version="2.0" {rss_attributes}><channel><title>t</title>{items}</channel></rss>'
+    ).encode()
+
+
+class TestFeedLimits:
+    @pytest.mark.parametrize("link", ["https://example.com/{}", "/{}"])
+    def test_link_over_the_url_limit_is_malformed(self, adapter: NewsAdapter, link: str) -> None:
+        longest = "https://example.com/" + "a" * 2028  # 2,048 characters
+        path = "a" * 2028
+
+        event = adapter._normalize_entry(_make_rss_entry(link=link.format(path)))
+        assert event is not None
+        assert event.payload["url"] == longest
+
+        assert adapter._normalize_entry(_make_rss_entry(link=link.format(path + "a"))) is None
+        assert adapter.health.malformed_by_reason == {"missing_url": 1}
+
+    async def test_dedup_store_keeps_fixed_size_keys(self, adapter: NewsAdapter) -> None:
+        items = (
+            "<item><title>a</title><link>https://example.com/1</link></item>"
+            f"<item><title>b</title><link>https://example.com/{'b' * 50_000}</link></item>"
+            f"<item><title>c</title><guid isPermaLink='false'>{'c' * 50_000}</guid></item>"
+        )
+        adapter._session = _make_rss_session(body=_feed_of(items))
+
+        await adapter._poll_rss()
+
+        assert len(adapter._seen_urls) == 3
+        assert {len(key) for key in adapter._seen_urls} == {32}
+
+    async def test_entries_past_the_limit_are_ignored_with_one_warning(
+        self, adapter: NewsAdapter, events: list
+    ) -> None:
+        items = "".join(
+            f"<item><title>n{i}</title><link>https://example.com/{i}</link></item>"
+            for i in range(600)
+        )
+        adapter._session = _make_rss_session(body=_feed_of(items))
+
+        with capture_logs() as logs:
+            await adapter._poll_rss()
+
+        assert [e.payload["headline"] for e in events] == [f"n{i}" for i in range(500)]
+        (record,) = [r for r in logs if r["log_level"] == "warning"]
+        assert record["event"] == "rss_feed_cut"
+        assert record["source_name"] == "test-rss"
+
+    async def test_feed_at_the_entry_limit_is_not_cut(
+        self, adapter: NewsAdapter, events: list
+    ) -> None:
+        items = "".join(
+            f"<item><title>n{i}</title><link>https://example.com/{i}</link></item>"
+            for i in range(500)
+        )
+        adapter._session = _make_rss_session(body=_feed_of(items))
+
+        with capture_logs() as logs:
+            await adapter._poll_rss()
+
+        assert len(events) == 500
+        assert [r for r in logs if r["log_level"] == "warning"] == []

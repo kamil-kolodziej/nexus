@@ -17,7 +17,7 @@ import aiohttp
 import structlog
 from nexus_common.schemas.enums import EventType, Severity
 from nexus_common.schemas.health_alert import HealthAlert
-from nexus_common.schemas.market_event import MarketEvent
+from nexus_common.schemas.market_event import MAX_ARTICLE_URL_CHARS, MarketEvent
 
 from nexus_ingestion.adapters.base import BaseAdapter
 from nexus_ingestion.adapters.feed_parser import parse_feed
@@ -40,6 +40,7 @@ _RAW_CHARS_PER_KEPT_CHAR = 16
 _SKIPPED_TAGS = frozenset({"script", "style"})
 _DEFAULT_MAX_FEED_BYTES = 5 * 1024 * 1024
 _READ_CHUNK_BYTES = 64 * 1024
+_MAX_ENTRIES_PER_POLL = 500
 _DEFAULT_PARSE_TIMEOUT = 10.0  # seconds, including the start of the parser process
 
 
@@ -159,7 +160,8 @@ class NewsAdapter(BaseAdapter):
         # regardless of how long the service runs. An RSS feed's own retention window is
         # typically 24-72 hours; 10k entries covers years of even a prolific feed, so in
         # practice nothing is evicted while still live in any feed.
-        self._seen_urls: OrderedDict[str, None] = OrderedDict()
+        # A key is a SHA-256 digest, so its size does not depend on the feed.
+        self._seen_urls: OrderedDict[bytes, None] = OrderedDict()
         self._seen_urls_max = 10_000
         self._running = False
         self._stopping = False  # set by stop(): errors after it are part of the shutdown
@@ -267,31 +269,42 @@ class NewsAdapter(BaseAdapter):
 
         await self._emit_source_recovered_alert()
 
-        for entry in feed.entries:
+        entries = feed.entries
+        if len(entries) > _MAX_ENTRIES_PER_POLL:
+            self._logger.warning(
+                "rss_feed_cut",
+                source_name=self._source_name,
+                entries=len(entries),
+                limit=_MAX_ENTRIES_PER_POLL,
+            )
+            entries = entries[:_MAX_ENTRIES_PER_POLL]
+
+        for entry in entries:
             url = self._resolve_link(entry)
             if url is None:
                 self._reject_entry(entry)
                 continue
-            if url in self._seen_urls:
+            if not self._remember(url):
                 continue
 
-            self._remember(url)
             event = self._normalize_entry(entry, url)
             if event:
                 await self._emit_event(event)
 
-    def _remember(self, key: str) -> None:
-        """Add a key to the bounded dedup store, evicting the oldest one past the cap."""
-        self._seen_urls[key] = None
+    def _remember(self, key: str) -> bool:
+        """Add a key to the bounded dedup store; return whether it was new."""
+        digest = hashlib.sha256(key.encode("utf-8", "surrogatepass")).digest()
+        if digest in self._seen_urls:
+            return False
+        self._seen_urls[digest] = None
         if len(self._seen_urls) > self._seen_urls_max:
             self._seen_urls.popitem(last=False)
+        return True
 
     def _reject_entry(self, entry: Any) -> None:
         """Count an entry without a usable link once, however many polls it stays in the feed."""
-        key = self._rejected_key(entry)
-        if key in self._seen_urls:
+        if not self._remember(self._rejected_key(entry)):
             return
-        self._remember(key)
         self.record_malformed("missing_url")
         self._logger.debug("rss_entry_bad_link", source_name=self._source_name)
 
@@ -309,13 +322,13 @@ class NewsAdapter(BaseAdapter):
         texts = [getattr(entry, "title", ""), getattr(entry, "summary", "")]
         if isinstance(content, list):
             texts += [part.get("value", "") for part in content]
-        return f"rejected-content:{hashlib.sha256(repr(texts).encode()).hexdigest()}"
+        return f"rejected-content:{texts!r}"
 
     def _resolve_link(self, entry: Any) -> str | None:
         """Return the entry link as an absolute http(s) URL, or `None` if it is unusable."""
         link = (getattr(entry, "link", "") or "").strip()
         # urljoin silently drops tabs and newlines, so the raw link is checked as well.
-        if not link or _CONTROL_OR_SPACE_RE.search(link):
+        if not link or len(link) > MAX_ARTICLE_URL_CHARS or _CONTROL_OR_SPACE_RE.search(link):
             return None
         try:
             url = urljoin(self._link_base, link)
@@ -324,7 +337,9 @@ class NewsAdapter(BaseAdapter):
             return None
         if parts.scheme not in ("http", "https") or not parts.netloc:
             return None
-        return None if _CONTROL_OR_SPACE_RE.search(url) else url
+        if len(url) > MAX_ARTICLE_URL_CHARS or _CONTROL_OR_SPACE_RE.search(url):
+            return None
+        return url
 
     def _normalize_entry(self, entry: Any, url: str | None = None) -> MarketEvent | None:
         """Normalize a feedparser entry to a MarketEvent.
