@@ -1228,3 +1228,27 @@ class TestFeedLimits:
 
         assert len(events) == 500
         assert [r for r in logs if r["log_level"] == "warning"] == []
+
+
+async def test_xml_base_does_not_put_the_feed_secrets_into_links(events: list) -> None:
+    """feedparser resolves relative links against the document's own xml:base."""
+    feed_url = "https://u:pw@news.example/rss?apikey=ABC123"  # pragma: allowlist secret
+    links = [
+        "/a",
+        "#b",
+        "?page=2",
+        # What a link carries itself is kept.
+        "https://me:own@other.example/c?apikey=own",  # pragma: allowlist secret
+    ]
+    items = "".join(f"<item><title>t</title><link>{link}</link></item>" for link in links)
+    adapter = NewsAdapter("feed", feed_url, event_callback=events.append)
+    adapter._session = _make_rss_session(body=_feed_of(items, f'xml:base="{feed_url}"'))
+
+    await adapter._poll_rss()
+
+    assert [e.payload["url"] for e in events] == [
+        "https://news.example/a",
+        "https://news.example/rss#b",
+        "https://news.example/rss?page=2",
+        "https://me:own@other.example/c?apikey=own",  # pragma: allowlist secret
+    ]

@@ -148,6 +148,9 @@ class NewsAdapter(BaseAdapter):
         self._source_name = source_name
         self._source_url = source_url
         self._link_base = _link_base(source_url)
+        feed_parts = urlsplit(source_url)
+        self._feed_userinfo = feed_parts.netloc.rpartition("@")[0]
+        self._feed_query = feed_parts.query
         self._source_type = source_type
         self._poll_interval = poll_interval
         self._max_feed_bytes = max_feed_bytes
@@ -331,7 +334,7 @@ class NewsAdapter(BaseAdapter):
         if not link or len(link) > MAX_ARTICLE_URL_CHARS or _CONTROL_OR_SPACE_RE.search(link):
             return None
         try:
-            url = urljoin(self._link_base, link)
+            url = self._without_feed_secrets(urljoin(self._link_base, link))
             parts = urlsplit(url)
         except ValueError:
             return None
@@ -340,6 +343,20 @@ class NewsAdapter(BaseAdapter):
         if len(url) > MAX_ARTICLE_URL_CHARS or _CONTROL_OR_SPACE_RE.search(url):
             return None
         return url
+
+    def _without_feed_secrets(self, url: str) -> str:
+        """Drop the user info and the query of `url` that are the feed URL's own.
+
+        feedparser has already resolved the link against the document's xml:base, which can repeat
+        the feed URL with its secrets.
+        """
+        parts = urlsplit(url)
+        userinfo, _, host = parts.netloc.rpartition("@")
+        if userinfo and userinfo == self._feed_userinfo:
+            parts = parts._replace(netloc=host)
+        if parts.query and parts.query == self._feed_query:
+            parts = parts._replace(query="")
+        return urlunsplit(parts)
 
     def _normalize_entry(self, entry: Any, url: str | None = None) -> MarketEvent | None:
         """Normalize a feedparser entry to a MarketEvent.
