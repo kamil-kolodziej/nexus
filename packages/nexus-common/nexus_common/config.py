@@ -44,7 +44,7 @@ def check_url_encoding(url: str) -> None:
     """
     message = (
         "not a usable URL: percent-encode special characters in the user name and password "
-        "(%2F for /, %23 for #, %3F for ?)"
+        "(%2F for /, %23 for #, %3F for ?; %40 for @ in a path)"
     )
     try:
         parts = urlsplit(url)
