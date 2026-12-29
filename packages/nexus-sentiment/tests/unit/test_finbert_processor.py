@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import runpy
+import sys
 from unittest.mock import MagicMock
 
 import pytest
@@ -10,19 +12,17 @@ import pytest
 class TestFinBertProcessor:
     """Tests for FinBERT sentiment processor."""
 
-    def test_import_error_without_transformers(self):
-        """Verify clear error when transformers/torch not installed."""
-        try:
-            import transformers  # noqa: F401
+    def test_import_error_without_transformers(self, monkeypatch):
+        """Without the extra the module still imports, and creating the processor says why."""
+        import nexus_sentiment.processors.finbert_processor as fb_mod
 
-            pytest.skip("transformers is installed — cannot test ImportError guard")
-        except ImportError:
-            pass
-
-        from nexus_sentiment.processors.finbert_processor import FinBertProcessor
+        # A `None` entry makes `import transformers` raise ImportError. `run_path` executes the
+        # module again without replacing the imported one.
+        monkeypatch.setitem(sys.modules, "transformers", None)
+        processor_class = runpy.run_path(fb_mod.__file__)["FinBertProcessor"]
 
         with pytest.raises(ImportError, match="transformers"):
-            FinBertProcessor()
+            processor_class()
 
     def test_finbert_import_succeeds_with_transformers(self):
         """If transformers is installed, FinBertProcessor should instantiate."""
