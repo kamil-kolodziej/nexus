@@ -183,8 +183,10 @@ Treat delivery as best effort: a consumer must tolerate duplicates and gaps.
 **Sentiment scores**
 
 - All scores of an article and the acknowledgement of its news entry are written in one Redis transaction. If scoring
-  or the transaction fails, the entry stays pending. A sweep at start and every 60 s scores pending entries again
-  when their last attempt is at least 300 s old.
+  or the transaction is not applied, the entry stays pending. A sweep at start and every 60 s scores pending entries
+  again when their last attempt is at least 300 s old.
+- Redis does not roll back a command that fails inside the transaction: the entry can be acknowledged while a score
+  is not written, and that score is lost.
 - A news entry published twice is scored twice.
 - News published before the consumer group was first created is never scored. The same holds for entries that Redis
   trims before they are scored.
@@ -196,4 +198,5 @@ Redis outage is lost. The exception is `MALFORMED_EVENT`, whose count is added t
 
 `nexus-ingestion` stores every market and news event in `market_events`, independently of Redis: an event lost in one
 place can exist in the other. `nexus-sentiment` stores scores in `sentiment_scores` after publishing them. Rows are
-written in batches, so they appear a few seconds later than the events. No service stores health alerts.
+written as soon as the writer is free, in batches when events queue up; while a write is retried they are delayed.
+No service stores health alerts.
