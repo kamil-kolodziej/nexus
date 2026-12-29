@@ -84,6 +84,26 @@ class TestTickNormalization:
         event = adapter._normalize_tick("BTC/USDT", ticker)
         assert event is None
 
+    @pytest.mark.parametrize(
+        ("volumes", "expected"),
+        [
+            ({"quoteVolume": 500.0, "baseVolume": 2.0, "vwap": 10.0}, 500.0),
+            ({"baseVolume": 2.0, "vwap": 10.0}, 20.0),
+            ({"quoteVolume": 0, "baseVolume": 2.0, "vwap": 10.0}, 20.0),
+            ({"baseVolume": 2.0}, 200.0),  # no vwap: the last price
+            ({"baseVolume": 2.0, "vwap": None}, 200.0),
+            ({"baseVolume": 2.0, "vwap": 0}, 200.0),
+            ({}, 0),
+        ],
+    )
+    def test_volume_is_in_the_quote_currency(
+        self, adapter: ExchangeAdapter, volumes: dict, expected: float
+    ) -> None:
+        ticker = {"bid": 99.0, "ask": 101.0, "last": 100.0, "timestamp": int(time.time() * 1000)}
+        event = adapter._normalize_tick("BTC/USDT", ticker | volumes)
+        assert event is not None
+        assert event.payload["volume_24h"] == expected
+
 
 class TestOrderBookNormalization:
     def test_valid_orderbook(self, adapter: ExchangeAdapter) -> None:

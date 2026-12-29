@@ -280,7 +280,6 @@ class ExchangeAdapter(BaseAdapter):
             bid = ticker.get("bid")
             ask = ticker.get("ask")
             last = ticker.get("last")
-            volume = ticker.get("quoteVolume") or ticker.get("baseVolume") or 0
 
             if not all(v is not None and v > 0 for v in (bid, ask, last)):
                 self.record_malformed("invalid_price")
@@ -290,6 +289,13 @@ class ExchangeAdapter(BaseAdapter):
             if ts is None:
                 self._drop_for_timestamp(str(problem), ticker.get("timestamp"))
                 return None
+
+            volume = ticker.get("quoteVolume")
+            if not volume:  # in the quote currency too: price the base volume
+                vwap = ticker.get("vwap")
+                price = vwap if vwap is not None and vwap > 0 else last
+                base_volume = ticker.get("baseVolume")
+                volume = base_volume * price if base_volume else 0
 
             return MarketEvent(
                 source=self.adapter_id,
