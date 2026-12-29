@@ -105,6 +105,22 @@ class TestCleanTextBound:
         assert _clean_text("a < b and c > d", 500) == "a < b and c > d"
 
 
+class TestCleanTextCut:
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("cheap solar panels", "cheap"),  # not "cheap sol", which names an asset
+            ("cheap sol panels", "cheap sol"),  # the word ends at the limit
+            ("cheap sol", "cheap sol"),
+            ("cheap,solar", "cheap"),
+            ("photovoltaics", "photovolt"),  # one longer word is cut at the limit
+            ("$photovoltaics", "$photovol"),
+        ],
+    )
+    def test_text_is_not_cut_inside_a_word(self, text: str, expected: str) -> None:
+        assert _clean_text(text, 9) == expected
+
+
 class TestRSSNormalization:
     def test_valid_entry_produces_news_event(self, adapter: NewsAdapter, events: list) -> None:
         entry = _make_rss_entry()

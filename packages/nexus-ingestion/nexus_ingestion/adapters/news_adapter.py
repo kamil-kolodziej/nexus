@@ -25,6 +25,7 @@ from nexus_ingestion.config import NewsSourceType
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _WHITESPACE_RE = re.compile(r"\s+")
+_LAST_WORD_RE = re.compile(r"\W\w*\Z")
 _MAX_HEADLINE_CHARS = 500
 _MAX_SUMMARY_CHARS = 1000  # the NewsArticle limit
 # Elements that separate words; inline formatting (b, i, em, strong, a, span) adds no separator.
@@ -108,6 +109,15 @@ class _TextExtractor(HTMLParser):
             self.parts.append(data)
 
 
+def _cut_at_word(text: str, max_chars: int) -> str:
+    """Truncate without leaving a part of a word: "solar" cut to "sol" would name an asset."""
+    cut = text[:max_chars]
+    if not re.match(r"\w", text[max_chars : max_chars + 1]):
+        return cut
+    last_word = _LAST_WORD_RE.search(cut)
+    return (cut[: last_word.start()] if last_word else "") or cut
+
+
 def _clean_text(value: str | None, max_chars: int) -> str:
     """Strip markup, decode entities once, drop control characters, collapse spaces, truncate."""
     if not value:
@@ -121,7 +131,7 @@ def _clean_text(value: str | None, max_chars: int) -> str:
     except Exception:
         text = _HTML_TAG_RE.sub(" ", value)
     text = _CONTROL_RE.sub("", text)
-    return _WHITESPACE_RE.sub(" ", text).strip()[:max_chars]
+    return _cut_at_word(_WHITESPACE_RE.sub(" ", text).strip(), max_chars)
 
 
 class NewsAdapter(BaseAdapter):
