@@ -11,6 +11,7 @@ import structlog
 from nexus_common.config import (
     StrList,
     check_url_encoding,
+    loggable_name,
     resolve_config_path,
     warn_unknown_toml_keys,
 )
@@ -91,6 +92,20 @@ class NewsSourceConfig(BaseModel):
     name: _NonBlankStr
     type: NewsSourceType = NewsSourceType.RSS
     url: _NonBlankStr = Field(repr=False)  # can carry credentials or an API token
+
+    # Checked here because the error of `extra="forbid"` quotes the key, whatever was typed there.
+    @model_validator(mode="before")
+    @classmethod
+    def _check_keys(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        unknown = [loggable_name(str(key)) for key in data if key not in cls.model_fields]
+        if unknown:
+            raise ValueError(
+                f"unknown key in a news source: {', '.join(unknown)} "
+                f"(allowed: {', '.join(cls.model_fields)})"
+            )
+        return data
 
     @field_validator("url")
     @classmethod

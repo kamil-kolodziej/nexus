@@ -347,6 +347,29 @@ def test_news_source_rejects_unknown_key() -> None:
 
 
 @pytest.mark.parametrize(
+    "key",
+    [
+        "https://x.example/rss?token=SECRET",  # pragma: allowlist secret
+        "SECRET",
+        "a" * 40 + "SECRET",
+    ],
+)
+def test_news_source_error_does_not_quote_a_key_that_could_be_a_secret(key: str) -> None:
+    source = {"name": "a", "url": "https://x.example/rss", key: "x"}
+
+    with pytest.raises(pydantic.ValidationError, match="<hidden>") as excinfo:
+        IngestionConfig(news_sources=[source])
+
+    assert "SECRET" not in "".join(traceback.format_exception(excinfo.value))
+    assert "SECRET" not in str(excinfo.value.errors(include_context=False, include_input=False))
+
+
+def test_news_source_unknown_key_error_lists_the_allowed_keys() -> None:
+    with pytest.raises(pydantic.ValidationError, match=r"ulr.*name, type, url"):
+        NewsSourceConfig(name="a", url="https://x.example/rss", ulr="typo")
+
+
+@pytest.mark.parametrize(
     "kwargs",
     [
         {"restart_backoff_base": 5.0, "restart_backoff_max": 4.0},

@@ -77,7 +77,8 @@ def resolve_config_path() -> Path | None:
     return None
 
 
-def _loggable_name(name: str) -> str:
+def loggable_name(name: str) -> str:
+    """The name as it may be shown in a log or an error: `<hidden>` unless it looks like one."""
     return name if _PLAIN_NAME_RE.fullmatch(name) else "<hidden>"
 
 
@@ -96,11 +97,11 @@ def warn_unknown_toml_keys(
         if section in foreign_sections:
             continue
         if section not in owned:
-            logger.warning("toml_unknown_section", section=_loggable_name(section))
+            logger.warning("toml_unknown_section", section=loggable_name(section))
         elif not isinstance(content, Mapping):
             # The value is not logged: it can be a URL or a password.
             logger.warning("toml_section_not_a_table", section=section)
         else:
             for key in content:
                 if key not in owned[section]:
-                    logger.warning("toml_unknown_key", section=section, key=_loggable_name(key))
+                    logger.warning("toml_unknown_key", section=section, key=loggable_name(key))
