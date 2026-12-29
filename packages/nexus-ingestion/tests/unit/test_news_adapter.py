@@ -6,6 +6,7 @@ Tests RSS normalization, HTTP failure handling, dedup, and NEWS_SOURCE_DOWN aler
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import os
 import time
@@ -1519,6 +1520,58 @@ async def test_xml_base_does_not_put_the_feed_secrets_into_links(events: list) -
         "https://news.example/rss?page=2",
         "https://me:own@other.example/c?apikey=own",  # pragma: allowlist secret
     ]
+
+
+class TestPollYields:
+    """A feed of broken entries must not hold the event loop for the whole poll."""
+
+    _ENTRIES = (
+        _parsed_entry(title="", link="https://example.com/1"),
+        _parsed_entry(title="", link="https://example.com/2"),
+        _parsed_entry(link="", title="no link 1"),
+        _parsed_entry(link="", title="no link 2"),
+    )
+
+    async def test_other_tasks_run_between_entries(self) -> None:
+        ticks = 0
+        ticks_at_drop: list[int] = []
+
+        async def tick() -> None:
+            nonlocal ticks
+            while True:
+                ticks += 1
+                await asyncio.sleep(0)
+
+        adapter = NewsAdapter(
+            "srv",
+            "https://example.com/feed.xml",
+            malformed_callback=lambda _id, _reason: ticks_at_drop.append(ticks),
+        )
+        ticker = asyncio.create_task(tick())
+        try:
+            await _poll_entries(adapter, *self._ENTRIES)
+        finally:
+            ticker.cancel()
+
+        assert len(ticks_at_drop) == 4
+        assert all(a < b for a, b in itertools.pairwise(ticks_at_drop)), ticks_at_drop
+
+    async def test_cancel_ends_a_poll_between_entries(self) -> None:
+        dropped: list[str] = []
+
+        def cancel_the_poll(_id: str, reason: str) -> None:
+            dropped.append(reason)
+            poll.cancel()
+
+        adapter = NewsAdapter(
+            "srv", "https://example.com/feed.xml", malformed_callback=cancel_the_poll
+        )
+        poll = asyncio.create_task(_poll_entries(adapter, *self._ENTRIES))
+
+        with pytest.raises(asyncio.CancelledError):
+            await poll
+
+        assert dropped == ["missing_title"]
 
 
 async def test_empty_entries_are_counted_once_each(adapter: NewsAdapter) -> None:

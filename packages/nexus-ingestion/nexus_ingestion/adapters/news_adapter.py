@@ -357,6 +357,8 @@ class NewsAdapter(BaseAdapter):
         empty_entries = 0
         publish_failures: list[dict[str, Any]] = []
         for entry in feed.entries:
+            # Cleaning markup is costly and rejected entries await nothing: let other tasks run.
+            await asyncio.sleep(0)
             url = self._resolve_link(entry)
             if url is None:
                 if self._rejected_key(entry) is None:
