@@ -1,4 +1,4 @@
-"""News adapter for RSS/NewsAPI polling."""
+"""News adapter for RSS polling."""
 
 from __future__ import annotations
 
@@ -196,7 +196,7 @@ def _clean_text(value: str | None, max_chars: int) -> str:
 
 
 class NewsAdapter(BaseAdapter):
-    """Adapter for news articles from RSS feeds and NewsAPI."""
+    """Adapter for news articles from RSS feeds."""
 
     def __init__(
         self,

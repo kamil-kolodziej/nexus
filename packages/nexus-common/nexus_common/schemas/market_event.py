@@ -113,7 +113,7 @@ class Candle(BaseModel):
 
 
 class NewsArticle(BaseModel):
-    """A news article fetched from an RSS feed or news API."""
+    """A news article fetched from an RSS feed."""
 
     model_config = _FINITE
 
