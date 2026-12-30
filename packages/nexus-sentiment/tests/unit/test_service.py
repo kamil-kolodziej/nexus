@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 import nexus_sentiment.service as service_module
 import pytest
 import structlog
+from nexus_common.health_publisher import HealthPublisher
 from nexus_common.schemas.enums import EventType
 from nexus_common.schemas.market_event import MarketEvent, NewsArticle
 from nexus_sentiment.extraction.asset_extractor import AssetExtractor
@@ -397,6 +398,20 @@ class TestSentimentServiceTaskIndependence:
         assert health["checks"]["processor:inference"]["status"] == "ok"
 
 
+# Kept before any test can replace asyncio.sleep
+_real_sleep = asyncio.sleep
+
+
+async def _idle_read(*_a, **_kw):
+    """An XREADGROUP that times out without messages.
+
+    It has to suspend: a read that returns at once never lets the consumer loop yield, so the loop
+    cannot be cancelled and the mock records calls until memory runs out.
+    """
+    await _real_sleep(0.01)
+    return []
+
+
 def _make_service(
     *,
     timescale_writer=None,
@@ -413,6 +428,8 @@ def _make_service(
     config = _make_config(**(config_overrides or {}))
     redis = AsyncMock()
     redis.xack = AsyncMock()
+    redis.xreadgroup = AsyncMock(side_effect=_idle_read)
+    redis.xautoclaim = AsyncMock(return_value=("0-0", [], []))  # nothing pending
     proc = MagicMock()
     proc.analyze.return_value = SentimentResult(
         label=score_label, score=score, confidence=confidence
@@ -468,6 +485,23 @@ class TestSentimentServiceStartStop:
             await svc.start()
         assert svc._running is False
         assert svc._consumer_task is None
+
+    async def test_start_fails_when_health_key_is_not_a_stream(self):
+        health_endpoint = MagicMock(start=AsyncMock(), stop=AsyncMock())
+        svc = _make_service(health_endpoint=health_endpoint)
+        redis = AsyncMock()
+        redis.type.return_value = "string"
+        svc._health_publisher = HealthPublisher(redis, "nexus:sentiment-health-events")
+
+        try:
+            with pytest.raises(RuntimeError, match="sentiment-health-events.*not a stream"):
+                await svc.start()
+
+            health_endpoint.start.assert_not_awaited()
+            assert svc._consumer_task is None
+            assert svc._sweep_task is None
+        finally:
+            await svc.stop()  # tasks must not outlive a start that wrongly succeeded
 
     async def test_start_brings_up_health_endpoint_and_writer(self):
         health_endpoint = MagicMock()

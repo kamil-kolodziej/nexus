@@ -112,6 +112,8 @@ class SentimentService:
 
         # A failed XADD does not undo the XACK of its transaction: rule out a wrong key type
         await self._score_publisher.check_stream()
+        # Alerts written to such a key would only be dropped
+        await self._health_publisher.check_stream()
 
         # Bring up supporting components first — if any of these raise, no
         # supervised tasks have been created yet, so the failure propagates
