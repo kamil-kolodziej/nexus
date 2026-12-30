@@ -36,8 +36,11 @@ def _create_processor(processor_type: str) -> BaseSentimentProcessor:
 
         return VaderProcessor()
     elif processor_type == "finbert":
+        from nexus_sentiment.processors.finbert_processor import FinBertProcessor
+
+        # The import works without the extra; creating the processor is what fails.
         try:
-            from nexus_sentiment.processors.finbert_processor import FinBertProcessor
+            return FinBertProcessor()
         except ImportError:
             logger.error(
                 "finbert_dependencies_missing",
@@ -45,7 +48,6 @@ def _create_processor(processor_type: str) -> BaseSentimentProcessor:
                 "(requires transformers and torch).",
             )
             sys.exit(1)
-        return FinBertProcessor()
     else:
         logger.error("unknown_processor_type", processor_type=processor_type)
         sys.exit(1)

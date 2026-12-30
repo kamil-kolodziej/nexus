@@ -68,6 +68,24 @@ async def test_run_creates_a_redis_client_that_survives_invalid_utf8(monkeypatch
     assert factory.await_args.kwargs["encoding_errors"] == "replace"
 
 
+async def test_run_exits_when_the_finbert_dependencies_are_missing(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NEXUS_PROCESSOR_TYPE", "finbert")
+    monkeypatch.setattr("nexus_sentiment.processors.finbert_processor._HAS_TRANSFORMERS", False)
+    factory = AsyncMock(side_effect=_StopAfterRedis)
+    with (
+        patch.object(main, "create_redis_client", factory),
+        structlog.testing.capture_logs() as logs,
+        pytest.raises(SystemExit) as exit_info,
+    ):
+        await main.run()
+
+    assert exit_info.value.code == 1
+    errors = [e["event"] for e in logs if e["log_level"] == "error"]
+    assert errors == ["finbert_dependencies_missing"]
+    factory.assert_not_called()
+
+
 ARTICLE = MarketEvent(
     source="test:news",
     asset=None,
