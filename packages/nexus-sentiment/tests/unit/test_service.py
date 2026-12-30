@@ -530,8 +530,6 @@ class TestSentimentServiceStartStop:
     async def test_stop_cancels_tasks_and_closes_processor(self):
         svc = _make_service()
         svc._mock_redis.xgroup_create = AsyncMock()
-        svc._mock_redis.xreadgroup = AsyncMock(return_value=[])
-        svc._mock_redis.xautoclaim = AsyncMock(return_value=("0-0", [], []))
 
         await svc.start()
         consumer_task = svc._consumer_task
