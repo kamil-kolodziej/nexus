@@ -98,7 +98,8 @@ loads from the volume after about 50 s of retries). `docker compose down -v` rem
 with FinBERT add `--extra finbert` to `uv sync`.
 
 `NEXUS_PROCESSOR_TYPE=finbert` without `--build` reuses an existing VADER image: the service then logs
-`finbert_dependencies_missing` and exits, and Compose restarts it, with growing pauses, until the image is built again.
+`finbert_dependencies_missing` and exits, and Docker restarts it, with growing pauses, until you run
+`NEXUS_PROCESSOR_TYPE=finbert docker compose up --build nexus-sentiment`.
 
 Both services read the same `config.toml`, and environment variables override it. Set `NEXUS_LOG_ENV=development` for
 readable console logs instead of JSON. Stop everything with `docker compose down` (add `-v` to delete the data).
