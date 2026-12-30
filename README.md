@@ -97,6 +97,62 @@ FinBERT add `--extra finbert` to `uv sync`.
 Both services read the same `config.toml`, and environment variables override it. Set `NEXUS_LOG_ENV=development` for
 readable console logs instead of JSON. Stop everything with `docker compose down` (add `-v` to delete the data).
 
+### Redis persistence
+
+Both Compose files run Redis with an append-only file, so streams and consumer groups survive a crash of Redis (a
+power failure can still cost about the last second). A new installation needs nothing more.
+
+**Migrate a `redis-data` volume written without it once, before the first `docker compose up` with the new file.**
+Redis otherwise starts empty, ignoring the old snapshot `dump.rdb`. **Already started it and Redis is empty? Do not
+stop it: see "If Redis came up empty" below.**
+
+Run everything in the repository directory. If you use `docker-compose.dev.yml`, first
+`export COMPOSE_FILE=docker-compose.dev.yml`; if you use `-p`, also `export COMPOSE_PROJECT_NAME=<name>`.
+
+```bash
+docker compose stop
+docker rm -f nexus-redis-migrate
+docker compose run --rm redis ls /data /data/appendonlydir
+```
+
+Go on only if this lists `dump.rdb` and no `appendonlydir`. Without `dump.rdb` there is nothing to migrate (or check
+the directory and project name). With `appendonly.aof.manifest` the volume is already migrated: stop, or you replace
+it with older data. An `appendonlydir` without the manifest is an interrupted attempt: remove it with
+`docker compose run --rm redis rm -r /data/appendonlydir`. Then back up the snapshot and load it into a temporary
+Redis without `--appendonly`, which writes the file:
+
+```bash
+docker compose run --rm -T redis cat /data/dump.rdb > ~/redis-dump-$(date +%F-%H%M%S).rdb </dev/null
+ls -l ~/redis-dump-*.rdb
+docker compose run -d --name nexus-redis-migrate redis redis-server
+until docker exec nexus-redis-migrate redis-cli PING | grep -q PONG; do sleep 1; done
+docker exec nexus-redis-migrate redis-cli CONFIG SET appendonly yes
+docker exec nexus-redis-migrate redis-cli --scan
+docker exec nexus-redis-migrate redis-cli INFO persistence
+```
+
+`CONFIG SET` must answer `OK` and `--scan` must list your streams (if `PING` keeps failing, press Ctrl+C and read
+`docker logs nexus-redis-migrate`). Repeat the last command until it shows `aof_enabled:1`,
+`aof_rewrite_in_progress:0`, `aof_rewrite_scheduled:0` and `aof_last_bgrewrite_status:ok`. Only then:
+
+```bash
+docker stop nexus-redis-migrate && docker rm nexus-redis-migrate && docker compose up -d
+docker compose exec redis redis-cli --scan
+unset COMPOSE_FILE COMPOSE_PROJECT_NAME
+```
+
+**If Redis came up empty**, set the same variables and run `docker compose kill redis` at once (not `stop`, `down` or
+`up`). This helps only until `dump.rdb` is overwritten: by the next snapshot, 1 minute to 1 hour after the start, or
+by a normal stop. Run `docker compose run --rm redis rm -r /data/appendonlydir` (drops what was written since the
+switch) and follow the steps above. If `dump.rdb` is already overwritten but you have a backup, put it back first:
+
+```bash
+docker compose run --rm -T redis sh -c 'cat > /data/dump.rdb' < ~/redis-dump-<date>.rdb
+```
+
+Going back to a file without `--appendonly` loses data too: what Redis writes then is missing from the append-only
+file once you switch forward again.
+
 ## Development
 
 ```bash
