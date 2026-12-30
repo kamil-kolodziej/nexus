@@ -166,6 +166,18 @@ def test_article_becomes_score_and_rows() -> None:
     )
 
 
+def test_data_policies_are_installed() -> None:
+    jobs = _sql(
+        "SELECT hypertable_name, proc_name FROM timescaledb_information.jobs "
+        "WHERE hypertable_name IS NOT NULL ORDER BY 1, 2"
+    )
+    assert jobs == [
+        "market_events|policy_compression",
+        "market_events|policy_retention",
+        "sentiment_scores|policy_compression",
+    ]
+
+
 # Keep this test last: it stops the services.
 def test_services_stop_cleanly() -> None:
     started = time.monotonic()
