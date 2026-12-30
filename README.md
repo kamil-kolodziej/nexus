@@ -90,9 +90,10 @@ Ways to run it:
 | One service and its Redis and TimescaleDB | `docker compose up --build nexus-sentiment` |
 | Only Redis and TimescaleDB, services on the host | `docker compose -f docker-compose.dev.yml up -d`, then `uv run python -m nexus_ingestion.main` and `uv run python -m nexus_sentiment.main` (after `uv sync`, see below) |
 
-FinBERT makes the image large (transformers and torch) and downloads the `ProsusAI/finbert` model on first start. Its
-weights are licensed CC BY-NC-SA 4.0 (non-commercial) according to their Hugging Face page. For a host run with
-FinBERT add `--extra finbert` to `uv sync`.
+FinBERT makes the image much larger (about 1.4 GB against 180 MB for VADER: transformers and the CPU build of torch;
+no GPU is used) and downloads the `ProsusAI/finbert` model (about 440 MB) on first start. Its weights are licensed
+CC BY-NC-SA 4.0 (non-commercial) according to their Hugging Face page. For a host run with FinBERT add
+`--extra finbert` to `uv sync`.
 
 Both services read the same `config.toml`, and environment variables override it. Set `NEXUS_LOG_ENV=development` for
 readable console logs instead of JSON. Stop everything with `docker compose down` (add `-v` to delete the data).
@@ -234,7 +235,8 @@ uv run pytest tests/smoke -p no:randomly
 
 # dependency audit, as in CI
 uv export --locked --all-packages --all-extras --all-groups --no-emit-workspace --output-file requirements.lock.txt
-uv run pip-audit --requirement requirements.lock.txt --no-deps --disable-pip
+sed -i -E 's/^(torch==[^ +]+)\+cpu /\1 /' requirements.lock.txt   # PyPI does not know the +cpu label (GNU sed)
+uv run pip-audit --requirement requirements.lock.txt --no-deps --disable-pip --strict
 ```
 
 Python 3.12 or newer is required. After changing dependencies run `uv lock` and commit `uv.lock`. More notes for

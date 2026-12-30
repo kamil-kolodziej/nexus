@@ -6,8 +6,8 @@ COPY --from=ghcr.io/astral-sh/uv:0.14.0 /uv /usr/local/bin/uv
 # Selects which sentiment processor's deps are baked into the image.
 # Same variable is read at runtime by pydantic-settings to pick the processor —
 # wire both off this single value so the image and the running service agree.
-# "finbert" installs the [finbert] extra (transformers + torch, several GB of
-# wheels, plus ~440 MB model download on first run). "vader" keeps the image slim.
+# "finbert" installs the [finbert] extra (transformers + the CPU build of torch; the image
+# is about 1.4 GB, plus ~440 MB model download on first run). "vader" keeps it at ~180 MB.
 ARG NEXUS_PROCESSOR_TYPE=vader
 
 ENV UV_COMPILE_BYTECODE=1 \
