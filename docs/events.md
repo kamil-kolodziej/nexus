@@ -150,7 +150,7 @@ component concerned), `asset` (set only for the two data gap alerts, otherwise e
 | `ADAPTER_DOWN` | HIGH | `<exchange id>:exchange` | One stream has failed 10 times in a row. Retries continue. Can be sent again before the recovery |
 | `ADAPTER_RECOVERED` | LOW | `<exchange id>:exchange` | No stream is failing any more |
 | `DATA_GAP` | HIGH | `<exchange id>:exchange` | One event type of one asset has been silent for too long, also if it never started. Sent once per gap |
-| `DATA_GAP_RESOLVED` | LOW | `<exchange id>:exchange` | Its events are back. The duration in the message counts from the `DATA_GAP` alert |
+| `DATA_GAP_RESOLVED` | LOW | `<exchange id>:exchange` | Its events are back. The duration in the message counts from the last event before the gap; for a stream that never delivered, from the start of the watch |
 | `NEWS_SOURCE_DOWN` | LOW | `<news source name>:news` | A poll failed: network, HTTP status other than 200, a download or parsing limit, or a response that is not a feed. Sent once per outage |
 | `NEWS_SOURCE_RECOVERED` | LOW | `<news source name>:news` | The next successful poll |
 | `MALFORMED_SPIKE` | LOW | Any adapter | More than 2 malformed events (`malformed_rate_threshold`) were dropped within 60 s. Not repeated until the rate has stayed at or below the limit for a minute |
@@ -171,6 +171,7 @@ not count as malformed.
 |---|---|---|
 | `MODEL_INFERENCE_ERROR` | HIGH | The model failed on an article. Sent for every failed attempt |
 | `DEAD_LETTER_CLAIMED` | MEDIUM | An article was given up after 3 deliveries (`max_deliveries`). There is no dead-letter stream |
+| `PENDING_NEWS_TRIMMED` | MEDIUM | Redis trimmed pending news entries before they were scored. At most one alert per sweep, with the number of entries and the latest message id |
 | `MALFORMED_EVENT` | LOW | News entries were dropped because the envelope or payload is invalid or the major schema version is not 1. At most one alert per 60 s, with the number of entries |
 | `PERSISTENCE_ERROR` | MEDIUM | A batch of scores could not be written to TimescaleDB in 4 attempts and is lost there |
 
@@ -195,10 +196,12 @@ Treat delivery as best effort: a consumer must tolerate duplicates and gaps.
   is not written, and that score is lost.
 - A news entry published twice is scored twice.
 - News published before the consumer group was first created is never scored. The same holds for entries that Redis
-  trims before they are scored.
+  trims before they are scored: those that were pending are reported by `PENDING_NEWS_TRIMMED`, those the group never
+  read are not detected.
 
 **Health alerts** are not buffered. An alert that cannot be written to Redis is only logged, so an alert sent during a
-Redis outage is lost. The exception is `MALFORMED_EVENT`, whose count is added to the next alert.
+Redis outage is lost. The exceptions are `MALFORMED_EVENT` and `PENDING_NEWS_TRIMMED`, whose counts are added to the
+next alert.
 
 ## TimescaleDB
 

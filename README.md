@@ -50,9 +50,9 @@ Engineering highlights:
 - **Supply chain.** Dependencies are locked in `uv.lock` and the lock is audited with `pip-audit` in CI. Both images
   are built from the lock file, run as a non-root user, and are scanned with Trivy.
 - **Delivery.** If Redis is unavailable, the ingestion publishers keep events in a bounded buffer and send them when it
-  is back; when the buffer is full the oldest events are dropped. The ingestion service does not start if one of its
-  stream keys holds something other than a stream; if that happens while it runs, the events Redis refuses are dropped
-  and reported. The sentiment service uses a consumer group and writes the scores of an article and its acknowledgement
+  is back; when the buffer is full the oldest events are dropped. Neither service starts if a stream key it writes to
+  holds something other than a stream; if that happens to an ingestion stream while the service runs, the events Redis
+  refuses are dropped and reported. The sentiment service uses a consumer group and writes the scores of an article and its acknowledgement
   in one transaction; an unfinished article is scored again, up to a configurable limit. Some edge cases are still
   open, so treat delivery as best effort for now.
 
