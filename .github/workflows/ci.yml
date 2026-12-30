@@ -109,8 +109,12 @@ jobs:
           python-version: "3.12"
       - name: Export locked dependencies
         run: uv export --locked --all-packages --all-extras --all-groups --no-emit-workspace --output-file requirements.lock.txt
+      # torch is locked as X+cpu (PyTorch's CPU index). PyPI has no such version, so pip-audit would
+      # skip it; audit it as X. --strict fails the job on any skipped dependency.
+      - name: Strip the local version label from torch
+        run: sed -i -E 's/^(torch==[^ +]+)\+cpu /\1 /' requirements.lock.txt
       - name: Audit dependencies
-        run: uv run --locked --only-group dev pip-audit --requirement requirements.lock.txt --no-deps --disable-pip
+        run: uv run --locked --only-group dev pip-audit --requirement requirements.lock.txt --no-deps --disable-pip --strict
 
   # Builds each service image and scans it for OS- and library-level CVEs (base image,
   # apt packages, site-packages). Findings upload to the Security tab as code-scanning
