@@ -1065,7 +1065,7 @@ class TestSentimentServiceSweepRescoring:
         )
         [entry] = _events_named(logs, "pending_entry_trimmed")
         assert entry["message_id"] == "5-0"
-        svc._mock_health_pub.publish.assert_not_awaited()
+        assert [a.alert_type for a in _alerts(svc)] == ["PENDING_NEWS_TRIMMED"]
 
     async def test_sweep_logs_trimmed_entries_from_third_element(self, logs):
         svc = _make_service()
@@ -1426,6 +1426,88 @@ class TestSentimentServiceMalformedInput:
         assert [a.message for a in _alerts(svc)] == [
             "1 malformed news message(s) dropped, latest message_id bad-1"
         ]
+
+
+class TestSentimentServiceTrimmedPending:
+    """Pending news trimmed from the stream before scoring is alerted once per sweep pass."""
+
+    async def test_deleted_ids_raise_one_alert(self):
+        svc = _make_service()
+        _claimable(svc, deleted=["3-0", "4-0"])
+
+        await svc._sweep_once()
+
+        [alert] = _alerts(svc)
+        assert alert.alert_type == "PENDING_NEWS_TRIMMED"
+        assert alert.severity == "MEDIUM"
+        assert alert.adapter_id == "nexus-sentiment"
+        assert alert.message == (
+            "2 pending news message(s) trimmed from the stream before scoring, "
+            "latest message_id 4-0"
+        )
+
+    async def test_entries_without_fields_are_counted_in_one_alert(self):
+        svc = _make_service()
+        _claimable(svc, ("5-0", None), ("6-0", None))
+
+        await svc._sweep_once()
+
+        assert [a.message for a in _alerts(svc)] == [
+            "2 pending news message(s) trimmed from the stream before scoring, "
+            "latest message_id 6-0"
+        ]
+
+    async def test_count_that_cannot_be_published_goes_into_the_next_alert(self):
+        svc = _make_service()
+        svc._mock_health_pub.publish.side_effect = [None, "1-0"]  # None: the XADD failed
+
+        _claimable(svc, deleted=["3-0"])
+        await svc._sweep_once()
+        _claimable(svc, deleted=["4-0"])
+        await svc._sweep_once()
+        _claimable(svc)
+        await svc._sweep_once()
+
+        assert [a.message for a in _alerts(svc)] == [
+            "1 pending news message(s) trimmed from the stream before scoring, "
+            "latest message_id 3-0",
+            "2 pending news message(s) trimmed from the stream before scoring, "
+            "latest message_id 4-0",
+        ]
+
+    async def test_stop_reports_what_is_left(self):
+        svc = _make_service()
+        svc._mock_health_pub.publish.side_effect = [None, "1-0"]
+        _claimable(svc, deleted=["3-0"])
+        await svc._sweep_once()
+
+        await svc.stop()
+
+        assert [a.message for a in _alerts(svc)] == 2 * [
+            "1 pending news message(s) trimmed from the stream before scoring, "
+            "latest message_id 3-0"
+        ]
+
+    async def test_stop_reports_a_count_whose_alert_it_cancelled(self):
+        svc = _make_service(config_overrides={"claim_sweep_interval": 3600})
+        svc._mock_redis.xreadgroup = AsyncMock(side_effect=_blocked_read)
+        _claimable(svc, deleted=["3-0"])
+        publishing = asyncio.Event()
+
+        async def hang_once(_alert):
+            if not publishing.is_set():
+                publishing.set()
+                await asyncio.sleep(3600)
+            return "1-0"
+
+        svc._mock_health_pub.publish.side_effect = hang_once
+        await svc.start()
+        async with asyncio.timeout(1):
+            await publishing.wait()
+
+        await svc.stop()
+
+        assert [a.alert_type for a in _alerts(svc)] == 2 * ["PENDING_NEWS_TRIMMED"]
 
 
 class TestSentimentServiceRedisClose:

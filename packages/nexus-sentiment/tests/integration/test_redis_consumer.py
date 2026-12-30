@@ -226,6 +226,33 @@ class TestDelivery:
         assert await self._scored_assets(redis_client, config) == ["BTC/USDT", "ETH/USDT"]
         assert await redis_client.xlen(config.health_stream) == 0
 
+    async def test_trimmed_pending_news_raises_one_alert(self, redis_client, config):
+        config.pending_claim_threshold = 0
+        for _ in range(2):
+            await self._add_article(redis_client, config)
+        [[_stream, entries]] = await redis_client.xreadgroup(
+            config.consumer_group, "dead-consumer", {config.input_stream: ">"}
+        )
+        await redis_client.xtrim(config.input_stream, maxlen=0, approximate=False)
+
+        async def alerted() -> bool:
+            return await redis_client.xlen(config.health_stream) > 0
+
+        service = self._service(redis_client, config, _Processor())
+        await service.start()
+        try:
+            await _eventually(alerted)
+        finally:
+            await service.stop()
+
+        assert await self._pending(redis_client, config) == 0
+        [[_id, alert]] = await redis_client.xrange(config.health_stream)
+        assert alert["alert_type"] == "PENDING_NEWS_TRIMMED"
+        assert alert["message"] == (
+            "2 pending news message(s) trimmed from the stream before scoring, "
+            f"latest message_id {entries[-1][0]}"
+        )
+
     async def test_stop_during_sweep_costs_no_delivery_of_other_messages(
         self, redis_client, config
     ):

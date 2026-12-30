@@ -80,6 +80,8 @@ class SentimentService:
         self._malformed_unreported = 0
         self._malformed_window_start = 0.0
         self._malformed_last_id = ""
+        self._trimmed_unreported = 0
+        self._trimmed_last_id = ""
         self._running = False
         self._stopping = False
         self._inflight: set[str] = set()
@@ -170,7 +172,8 @@ class SentimentService:
 
         # After the writer: a hanging Redis must not use up the time left for flushing rows
         await self._report_malformed(force=True)
-        # Last: the alert above and the writer's alerts go through it
+        await self._report_trimmed()
+        # Last: the alerts above and the writer's alerts go through it
         await self._redis.aclose()  # type: ignore[attr-defined]
         logger.info("sentiment_service_stopped")
 
@@ -434,6 +437,7 @@ class SentimentService:
             if rest and rest[0]:
                 # Redis 7 has already removed these from the pending list
                 logger.warning("pending_entries_trimmed", message_ids=rest[0])
+                self._record_trimmed(rest[0])
 
             for message_id, fields in claimed:
                 try:
@@ -443,7 +447,8 @@ class SentimentService:
                     logger.error("claimed_message_failed", message_id=message_id, exc_info=True)
 
             if cursor == "0-0":
-                return
+                break
+        await self._report_trimmed()
 
     async def _handle_claimed(self, message_id: str, fields: dict[str, str] | None) -> None:
         """Score a claimed message again, or ACK it when that is pointless."""
@@ -454,6 +459,7 @@ class SentimentService:
             # Redis 6.2 returns entries that were trimmed from the stream without fields
             logger.warning("pending_entry_trimmed", message_id=message_id)
             await self._ack(message_id)
+            self._record_trimmed([message_id])
             return
 
         pending = await self._redis.xpending_range(
@@ -516,6 +522,30 @@ class SentimentService:
             # Not published: report these with the next alert, one window from now
             self._malformed_unreported += count
             self._malformed_window_start = time.monotonic()
+
+    def _record_trimmed(self, message_ids: list[str]) -> None:
+        """Count pending messages that left the stream before they were scored."""
+        self._trimmed_unreported += len(message_ids)
+        self._trimmed_last_id = message_ids[-1]
+
+    async def _report_trimmed(self) -> None:
+        """Send one alert for the trimmed messages not yet reported."""
+        count, self._trimmed_unreported = self._trimmed_unreported, 0
+        if not count:
+            return
+        message = (
+            f"{count} pending news message(s) trimmed from the stream before scoring, "
+            f"latest message_id {self._trimmed_last_id}"
+        )
+        try:
+            published = await self._emit_health_alert(
+                "PENDING_NEWS_TRIMMED", Severity.MEDIUM, message
+            )
+        except asyncio.CancelledError:
+            self._trimmed_unreported += count  # stop() cancels the sweep and reports it
+            raise
+        if published is None:
+            self._trimmed_unreported += count
 
     async def _emit_health_alert(
         self, alert_type: str, severity: Severity, message: str
