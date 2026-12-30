@@ -81,6 +81,7 @@ class RedisPublisher:
         self._health_callback = health_callback
         self._alert_adapter_id = alert_adapter_id or f"redis-publisher:{stream}"
         self._connected = True
+        self._failure_was_refusal = False  # the latest failure to publish
         self._lock = asyncio.Lock()
         self._running = False
         self._task: asyncio.Task[None] | None = None
@@ -97,6 +98,11 @@ class RedisPublisher:
     @property
     def connected(self) -> bool:
         return self._connected
+
+    @property
+    def refusing(self) -> bool:
+        """True while not connected because Redis refuses the events, not an unreachable Redis."""
+        return not self._connected and self._failure_was_refusal
 
     @property
     def dropped_total(self) -> int:
@@ -170,6 +176,7 @@ class RedisPublisher:
                 except Exception as exc:
                     self._logger.warning("redis_publish_failed", buffer_size=0, error=str(exc))
                     self._connected = False
+                    self._failure_was_refusal = _is_refusal(exc)  # the drain will drop it
                     self._buffer_append(fields)
                     return None
                 self._connected = True
@@ -208,6 +215,7 @@ class RedisPublisher:
                         results = await pipe.execute(raise_on_error=False)
                 except Exception as exc:
                     self._connected = False
+                    self._failure_was_refusal = False
                     self._logger.warning(
                         "redis_flush_failed", buffered=len(self._buffer), error=str(exc)
                     )
@@ -233,6 +241,7 @@ class RedisPublisher:
                         self._refusing = False
                     if failed:
                         self._connected = False
+                        self._failure_was_refusal = False  # these are kept and sent again
                         self._logger.warning(
                             "redis_flush_failed",
                             buffered=len(self._buffer),
@@ -256,6 +265,7 @@ class RedisPublisher:
     def _record_refused(self, count: int, error: str) -> None:
         """Count and log events that Redis refused; the first of an episode is also alerted."""
         self._connected = False
+        self._failure_was_refusal = True
         self._refused_total += count
         self._logger.error(
             "redis_events_refused", count=count, refused_total=self._refused_total, error=error

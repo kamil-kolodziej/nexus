@@ -115,14 +115,18 @@ class IngestionService:
         else:
             checks["adapter:connections"] = {"status": "ok", "observedValue": total}
 
-        # Redis publisher: degraded when disconnected (buffering).
+        # Redis publisher: degraded when disconnected (buffering) or when events are refused.
         if self._market_publisher:
             connected_redis = getattr(self._market_publisher, "_connected", True)
             buffer_size = getattr(self._market_publisher, "buffer_size", 0)
             if not connected_redis:
+                if self._market_publisher.refusing:
+                    output = "Redis refuses the events, dropping them"
+                else:
+                    output = f"disconnected, buffering {buffer_size} events"
                 checks["redis:publisher"] = {
                     "status": "degraded",
-                    "output": f"disconnected, buffering {buffer_size} events",
+                    "output": output,
                     "observedValue": buffer_size,
                 }
             else:

@@ -14,7 +14,9 @@ import pytest
 import structlog
 from nexus_common.schemas.enums import Severity
 from nexus_common.schemas.health_alert import HealthAlert
+from nexus_ingestion.config import IngestionConfig
 from nexus_ingestion.publishers.redis_publisher import RedisPublisher
+from nexus_ingestion.service import IngestionService
 from redis.exceptions import ResponseError
 
 _WRONGTYPE = "WRONGTYPE Operation against a key holding the wrong kind of value"
@@ -680,6 +682,95 @@ class TestRefusedCommands:
         await pub.stop()
 
         assert alert_types == ["REDIS_PUBLISH_REFUSED"] * 2
+
+
+def _service_publishing_to(redis: _FakeRedis) -> tuple[IngestionService, RedisPublisher]:
+    publisher = RedisPublisher(redis, "test:stream")  # type: ignore[arg-type]
+    service = IngestionService(IngestionConfig())
+    service.set_publishers(redis, publisher, AsyncMock())  # type: ignore[arg-type]
+    return service, publisher
+
+
+def _publisher_check(service: IngestionService) -> dict[str, object]:
+    body = service._get_health()
+    check: dict[str, object] = body["checks"]["redis:publisher"]
+    assert body["status"] == check["status"]  # nothing else is wrong
+    return check
+
+
+def _refusal_check(buffered: int) -> dict[str, object]:
+    return {
+        "status": "degraded",
+        "output": "Redis refuses the events, dropping them",
+        "observedValue": buffered,
+    }
+
+
+class TestPublisherHealth:
+    """What the service health says about the market publisher."""
+
+    @pytest.mark.asyncio
+    async def test_refused_events_are_not_reported_as_a_disconnect(self) -> None:
+        redis = _FakeRedis()
+        redis.up = True
+        redis.errors = {'{"bid": 100}': _WRONGTYPE}
+        service, publisher = _service_publishing_to(redis)
+
+        await publisher.publish(_fields(0))
+        assert _publisher_check(service) == _refusal_check(buffered=1)
+
+        await publisher.flush()
+        assert _publisher_check(service) == _refusal_check(buffered=0)
+
+    @pytest.mark.asyncio
+    async def test_refusal_found_by_the_drain_after_an_outage(self) -> None:
+        redis = _FakeRedis()
+        redis.errors = {'{"bid": 100}': _WRONGTYPE}
+        service, publisher = _service_publishing_to(redis)
+        await publisher.publish(_fields(0))
+
+        redis.up = True
+        await publisher.flush()
+
+        assert _publisher_check(service) == _refusal_check(buffered=0)
+
+    @pytest.mark.parametrize("seen_by", ["publish", "flush"])
+    @pytest.mark.asyncio
+    async def test_an_outage_after_a_refusal_is_reported_as_a_disconnect(
+        self, seen_by: str
+    ) -> None:
+        redis = _FakeRedis()
+        redis.up = True
+        redis.errors = {'{"bid": 100}': _WRONGTYPE}
+        service, publisher = _service_publishing_to(redis)
+        await publisher.publish(_fields(0))
+        if seen_by == "publish":
+            await publisher.flush()  # the backlog is empty again
+
+        redis.up = False
+        if seen_by == "publish":
+            await publisher.publish(_fields(1))
+        else:
+            await publisher.flush()
+
+        assert _publisher_check(service) == {
+            "status": "degraded",
+            "output": "disconnected, buffering 1 events",
+            "observedValue": 1,
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_retried_event_after_a_refusal_is_not_reported_as_dropped(self) -> None:
+        redis = _FakeRedis()
+        redis.errors = {'{"bid": 100}': _WRONGTYPE, '{"bid": 101}': "OOM out of memory"}
+        service, publisher = _service_publishing_to(redis)
+        for i in range(2):
+            await publisher.publish(_fields(i))
+
+        redis.up = True
+        await publisher.flush()  # one refused, one stays
+
+        assert _publisher_check(service)["output"] == "disconnected, buffering 1 events"
 
 
 class TestStop:
