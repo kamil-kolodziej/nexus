@@ -102,7 +102,7 @@ async def test_run_says_how_to_add_the_finbert_dependencies(monkeypatch, tmp_pat
     # In the image: the argument takes effect only when the image is built again.
     assert "NEXUS_PROCESSOR_TYPE=finbert docker compose up --build" in message
     # On a host.
-    assert "uv sync --all-packages --extra finbert" in message
+    assert "add --extra finbert to your 'uv sync' command" in message
     assert "pip" not in message
 
 

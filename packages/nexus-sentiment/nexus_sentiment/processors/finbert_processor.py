@@ -23,7 +23,7 @@ class FinBertProcessor(BaseSentimentProcessor):
                 "FinBERT requires 'transformers' and 'torch'. In Docker, build the image again "
                 "with the build argument: NEXUS_PROCESSOR_TYPE=finbert docker compose up --build "
                 "nexus-sentiment ('docker compose up' alone reuses the VADER image). "
-                "On a host: uv sync --all-packages --extra finbert"
+                "On a host: add --extra finbert to your 'uv sync' command"
             )
             raise ImportError(msg)
         self._pipeline: Any = None
