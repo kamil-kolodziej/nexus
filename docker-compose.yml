@@ -77,6 +77,8 @@ services:
     volumes:
       - ./config.toml:/app/config.toml:ro
       - ./data:/app/data:ro
+      # The FinBERT model (about 440 MB): kept when the container is recreated. Unused with VADER.
+      - huggingface-cache:/home/nexus/.cache/huggingface
     ports:
       - "8081:8081"
     depends_on:
@@ -91,3 +93,4 @@ services:
 volumes:
   redis-data:
   timescaledb-data:
+  huggingface-cache:
