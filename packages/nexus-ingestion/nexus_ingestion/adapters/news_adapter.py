@@ -41,7 +41,7 @@ _RAW_CHARS_PER_KEPT_CHAR = 16
 # A comment, or a tag with its quoted attribute values, from "<" to its end; an `open_` group
 # matches when the string ends first. Comments end where HTMLParser ends them: "<!-->" and "<!--->"
 # are complete only when no "-->" or "--!>" follows. The scan stays linear: past the lookahead the
-# one search that can fail, for the end of a comment, fails at most once in a string.
+# one search that can fail, for the end of a comment, fails at most twice in a string.
 _MARKUP_RE = re.compile(
     r"""<(?=[A-Za-z/!?]|\Z)
     (?: !--(?: [\s\S]*?--!?> | -?> | (?P<open_comment>[\s\S]*+) )
