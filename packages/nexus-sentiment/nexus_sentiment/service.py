@@ -172,9 +172,9 @@ class SentimentService:
 
         await self._processor.close()
 
-        # After the writer: a hanging Redis must not use up the time left for flushing rows
-        await self._report_malformed(force=True)
-        await self._report_trimmed()
+        # After the writer: a hanging Redis must not use up the time left for flushing rows.
+        # Together, so that it costs one Redis timeout, not one per alert.
+        await asyncio.gather(self._report_malformed(force=True), self._report_trimmed())
         # Last: the alerts above and the writer's alerts go through it
         await self._redis.aclose()  # type: ignore[attr-defined]
         logger.info("sentiment_service_stopped")

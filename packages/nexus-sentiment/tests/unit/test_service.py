@@ -1552,6 +1552,29 @@ class TestSentimentServiceTrimmedPending:
             "latest message_id 3-0"
         ]
 
+    async def test_stop_sends_both_left_over_alerts_at_once(self):
+        svc = _make_service()
+        svc._mock_health_pub.publish.return_value = None  # the XADD failed: the count stays
+        _claimable(svc, deleted=["3-0"])
+        await svc._sweep_once()
+        await svc._process_message("bad-1", {"bad": "data"})  # its window is still open
+        handed_over: list[str] = []
+        both = asyncio.Event()
+
+        async def wait_for_both(alert):
+            handed_over.append(alert.alert_type)
+            if len(handed_over) == 2:
+                both.set()
+            await both.wait()  # like a hanging Redis, until the other alert is on its way too
+            return "1-0"
+
+        svc._mock_health_pub.publish.side_effect = wait_for_both
+
+        async with asyncio.timeout(1):
+            await svc.stop()
+
+        assert sorted(handed_over) == ["MALFORMED_EVENT", "PENDING_NEWS_TRIMMED"]
+
     async def test_stop_reports_a_count_whose_alert_it_cancelled(self):
         svc = _make_service(config_overrides={"claim_sweep_interval": 3600})
         svc._mock_redis.xreadgroup = AsyncMock(side_effect=_blocked_read)
