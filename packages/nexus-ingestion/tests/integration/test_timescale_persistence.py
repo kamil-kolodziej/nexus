@@ -26,6 +26,19 @@ def _make_event(n: int = 0) -> MarketEvent:
     )
 
 
+async def test_init_sql_creates_only_the_expected_tables(schema_dsn: str) -> None:
+    import asyncpg
+
+    conn = await asyncpg.connect(schema_dsn)
+    try:
+        # TimescaleDB keeps its own tables in other schemas
+        rows = await conn.fetch("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+    finally:
+        await conn.close()
+
+    assert {row["tablename"] for row in rows} == {"market_events", "sentiment_scores"}
+
+
 class TestTimescaleDBPersistence:
     @pytest.mark.asyncio
     async def test_batch_write_persists_records(self, schema_dsn: str) -> None:

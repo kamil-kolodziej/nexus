@@ -1,4 +1,5 @@
--- TimescaleDB schema for nexus-ingestion.
+-- TimescaleDB schema for the Nexus services (nexus-ingestion: `market_events`; nexus-sentiment:
+-- `sentiment_scores`).
 -- Mounted into /docker-entrypoint-initdb.d/ by Docker Compose.
 -- Runs automatically on first container startup; skipped when volume already contains data.
 -- All statements are idempotent — safe to run manually against an existing database.
@@ -19,18 +20,6 @@ SELECT create_hypertable('market_events', 'time', if_not_exists => TRUE);
 
 CREATE INDEX IF NOT EXISTS idx_market_events_asset_type
     ON market_events (asset, event_type, time DESC);
-
--- Health alerts hypertable
-CREATE TABLE IF NOT EXISTS health_alerts (
-    time        TIMESTAMPTZ NOT NULL,
-    alert_type  TEXT NOT NULL,
-    adapter_id  TEXT NOT NULL,
-    asset       TEXT,
-    severity    TEXT NOT NULL,
-    message     TEXT NOT NULL
-);
-
-SELECT create_hypertable('health_alerts', 'time', if_not_exists => TRUE);
 
 -- Sentiment scores hypertable
 CREATE TABLE IF NOT EXISTS sentiment_scores (
