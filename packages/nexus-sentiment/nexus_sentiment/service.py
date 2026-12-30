@@ -439,7 +439,8 @@ class SentimentService:
             if rest and rest[0]:
                 # Redis 7 has already removed these from the pending list
                 logger.warning("pending_entries_trimmed", message_ids=rest[0])
-                self._record_trimmed(rest[0])
+                # The one being scored right now is not lost
+                self._record_trimmed([i for i in rest[0] if i not in self._inflight])
 
             for message_id, fields in claimed:
                 try:
@@ -527,6 +528,8 @@ class SentimentService:
 
     def _record_trimmed(self, message_ids: list[str]) -> None:
         """Count pending messages that left the stream before they were scored."""
+        if not message_ids:
+            return
         self._trimmed_unreported += len(message_ids)
         self._trimmed_last_id = message_ids[-1]
 

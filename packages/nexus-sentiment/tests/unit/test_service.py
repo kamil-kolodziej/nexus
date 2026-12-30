@@ -1480,6 +1480,36 @@ class TestSentimentServiceTrimmedPending:
             "latest message_id 4-0"
         )
 
+    @pytest.mark.parametrize(
+        ("deleted", "alerted"),
+        [
+            (
+                ["3-0", "4-0"],
+                [
+                    "1 pending news message(s) trimmed from the stream before scoring, "
+                    "latest message_id 3-0"
+                ],
+            ),
+            (["4-0"], []),
+        ],
+        ids=["another is counted", "nothing left"],
+    )
+    async def test_a_deleted_id_being_scored_is_not_counted(self, logs, deleted, alerted):
+        svc = _make_service()
+        started, release = TestSentimentServiceGracefulStop._gated_analyze(svc)
+        scoring = asyncio.create_task(svc._process_message("4-0", _make_news_event()))
+        try:
+            await asyncio.to_thread(started.wait, 5)
+            _claimable(svc, deleted=deleted)
+            await svc._sweep_once()
+        finally:
+            release.set()
+            await scoring
+
+        assert [a.message for a in _alerts(svc)] == alerted
+        [entry] = _events_named(logs, "pending_entries_trimmed")
+        assert entry["message_ids"] == deleted
+
     async def test_entries_without_fields_are_counted_in_one_alert(self):
         svc = _make_service()
         _claimable(svc, ("5-0", None), ("6-0", None))
