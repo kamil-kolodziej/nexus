@@ -86,6 +86,26 @@ async def test_run_exits_when_the_finbert_dependencies_are_missing(monkeypatch, 
     factory.assert_not_called()
 
 
+async def test_run_says_how_to_add_the_finbert_dependencies(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NEXUS_PROCESSOR_TYPE", "finbert")
+    monkeypatch.setattr("nexus_sentiment.processors.finbert_processor._HAS_TRANSFORMERS", False)
+    factory = AsyncMock(side_effect=_StopAfterRedis)
+    with (
+        patch.object(main, "create_redis_client", factory),
+        structlog.testing.capture_logs() as logs,
+        pytest.raises(SystemExit),
+    ):
+        await main.run()
+
+    [message] = [e["message"] for e in logs if e["event"] == "finbert_dependencies_missing"]
+    # In the image: the argument takes effect only when the image is built again.
+    assert "NEXUS_PROCESSOR_TYPE=finbert docker compose up --build" in message
+    # On a host.
+    assert "uv sync --all-packages --extra finbert" in message
+    assert "pip" not in message
+
+
 ARTICLE = MarketEvent(
     source="test:news",
     asset=None,

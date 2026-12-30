@@ -20,8 +20,10 @@ class FinBertProcessor(BaseSentimentProcessor):
     def __init__(self) -> None:
         if not _HAS_TRANSFORMERS:
             msg = (
-                "FinBERT requires 'transformers' and 'torch'. "
-                "Install with: pip install nexus-sentiment[finbert]"
+                "FinBERT requires 'transformers' and 'torch'. In Docker, build the image again "
+                "with the build argument: NEXUS_PROCESSOR_TYPE=finbert docker compose up --build "
+                "nexus-sentiment ('docker compose up' alone reuses the VADER image). "
+                "On a host: uv sync --all-packages --extra finbert"
             )
             raise ImportError(msg)
         self._pipeline: Any = None
