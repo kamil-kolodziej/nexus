@@ -162,7 +162,7 @@ class BatchWriter:
                         max_retries=max_retries,
                         error=str(e),
                     )
-                    await self._emit_persistence_error(len(batch), str(e))
+                    await self._emit_persistence_error(len(records), str(e))
                     return
 
                 delay = 2**retries
@@ -186,7 +186,7 @@ class BatchWriter:
         if batch:
             await self._write_batch(batch)
 
-    async def _emit_persistence_error(self, queue_depth: int, error_msg: str) -> None:
+    async def _emit_persistence_error(self, rows_lost: int, error_msg: str) -> None:
         """Emit a PERSISTENCE_ERROR health alert."""
         if not self._health_callback:
             return
@@ -196,7 +196,7 @@ class BatchWriter:
             adapter_id=self._adapter_id,
             severity=Severity.MEDIUM,
             timestamp=datetime.now(UTC),
-            message=f"TimescaleDB batch write failed: {error_msg}. Queue depth: {queue_depth}",
+            message=f"TimescaleDB batch write failed: {error_msg}. {rows_lost} rows lost",
         )
         result = self._health_callback(alert)
         if asyncio.iscoroutine(result):

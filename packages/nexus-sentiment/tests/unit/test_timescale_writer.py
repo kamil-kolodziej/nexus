@@ -121,7 +121,7 @@ class TestTimescaleWriter:
         captured: list = []
         writer = TimescaleWriter(dsn="postgresql://x", health_callback=captured.append)
 
-        await writer._emit_persistence_error(queue_depth=1, error_msg="boom")
+        await writer._emit_persistence_error(rows_lost=1, error_msg="boom")
 
         assert captured[0].adapter_id == "nexus-sentiment"
 

@@ -197,14 +197,35 @@ class TestWriteBatch:
         assert alert.alert_type == "PERSISTENCE_ERROR"
         assert alert.adapter_id == "test-writer"
         assert alert.severity == Severity.MEDIUM
-        assert "permanent" in alert.message
-        assert "Queue depth: 2" in alert.message
+        assert alert.message == "TimescaleDB batch write failed: permanent. 2 rows lost"
+
+    async def test_alert_counts_only_the_events_that_give_a_row(self, monkeypatch) -> None:
+        async def fake_sleep(n: float) -> None:
+            pass
+
+        monkeypatch.setattr(bw_module.asyncio, "sleep", fake_sleep)
+        captured: list = []
+        writer = BatchWriter(
+            "postgresql://x",
+            table="t",
+            columns=["source"],
+            to_record=lambda e: (e.source,) if e.payload["bid"] > 100 else None,
+            adapter_id="test-writer",
+            task_name="test-writer-task",
+            health_callback=captured.append,
+        )
+        writer._pool = _make_pool(AsyncMock(side_effect=ConnectionError("down")))
+
+        await writer._write_batch([_event(0), _event(1), _event(2)])
+
+        [alert] = captured
+        assert alert.message == "TimescaleDB batch write failed: down. 2 rows lost"
 
 
 class TestEmitPersistenceError:
     async def test_no_callback_short_circuits(self) -> None:
         writer = _writer()
-        await writer._emit_persistence_error(queue_depth=0, error_msg="x")
+        await writer._emit_persistence_error(rows_lost=0, error_msg="x")
 
     async def test_sync_callback_invoked(self) -> None:
         captured: list = []
@@ -213,15 +234,15 @@ class TestEmitPersistenceError:
             captured.append(alert)
 
         writer = _writer(health_callback=sync_cb)
-        await writer._emit_persistence_error(queue_depth=5, error_msg="boom")
+        await writer._emit_persistence_error(rows_lost=5, error_msg="boom")
         assert len(captured) == 1
         assert captured[0].alert_type == "PERSISTENCE_ERROR"
-        assert captured[0].message == "TimescaleDB batch write failed: boom. Queue depth: 5"
+        assert captured[0].message == "TimescaleDB batch write failed: boom. 5 rows lost"
 
     async def test_async_callback_awaited(self) -> None:
         async_cb = AsyncMock()
         writer = _writer(health_callback=async_cb)
-        await writer._emit_persistence_error(queue_depth=5, error_msg="boom")
+        await writer._emit_persistence_error(rows_lost=5, error_msg="boom")
         async_cb.assert_awaited_once()
         assert async_cb.call_args[0][0].alert_type == "PERSISTENCE_ERROR"
 
