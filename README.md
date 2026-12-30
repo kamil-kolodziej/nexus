@@ -153,6 +153,69 @@ docker compose run --rm -T redis sh -c 'cat > /data/dump.rdb' < ~/redis-dump-<da
 Going back to a file without `--appendonly` loses data too: what Redis writes then is missing from the append-only
 file once you switch forward again.
 
+### Data retention
+
+A new database compresses `market_events` after 7 days and `sentiment_scores` after 30 days, and **deletes
+`market_events` older than 90 days** (never `sentiment_scores`). The first deletion comes one day after the database
+is created, then daily. The policies work on 7-day chunks, so a row can stay up to a week longer. To keep more, change
+the interval in [docker/timescaledb/policies.sql](docker/timescaledb/policies.sql) before the first `docker compose up`.
+
+An existing `timescaledb-data` volume does not get the policies from `docker compose up`: nothing is compressed or
+deleted until you apply them.
+
+**Warning: a retention policy permanently deletes data older than its interval, also data collected before the policy
+existed.** Go in this order, in the repository directory. If you use `docker-compose.dev.yml`, first
+`export COMPOSE_FILE=docker-compose.dev.yml`; if you use `-p`, also `export COMPOSE_PROJECT_NAME=<name>`.
+
+1. Check the size, the oldest row and how many rows (approximately) a 90-day limit would delete:
+
+   ```bash
+   docker compose up -d --wait timescaledb
+   docker compose exec -T timescaledb psql -U nexus -d nexus -c "SELECT pg_size_pretty(hypertable_size('market_events')) AS size, min(time) AS oldest, count(*) AS rows, count(*) FILTER (WHERE time < now() - INTERVAL '90 days') AS over_90_days FROM market_events"
+   ```
+
+   Go on only if `rows` and `oldest` match your data. An empty table means another project name or directory: you are
+   looking at a new, empty volume.
+
+2. Back up. Warnings about circular foreign keys are normal; the last command reads the whole file and must print `backup OK`:
+
+   ```bash
+   backup=~/nexus-db-$(date +%F-%H%M%S).dump
+   docker compose exec -T timescaledb pg_dump -U nexus -Fc nexus > "$backup"
+   docker compose exec -T timescaledb pg_restore -f /dev/null < "$backup" && echo "backup OK"
+   ```
+
+3. Apply compression only. It deletes nothing and runs in the background:
+
+   ```bash
+   grep -v add_retention_policy docker/timescaledb/policies.sql | docker compose exec -T timescaledb psql -U nexus -d nexus -v ON_ERROR_STOP=1
+   ```
+
+4. Only if you want old data deleted: choose the interval and add the policy. The first deletion comes a day later.
+
+   ```bash
+   docker compose exec -T timescaledb psql -U nexus -d nexus -c "SELECT add_retention_policy('market_events', drop_after => INTERVAL '90 days', initial_start => now() + INTERVAL '1 day')"
+   ```
+
+Steps 3 and 4 in one command, with the 90 days of the file (deletes data):
+
+```bash
+docker compose exec -T timescaledb psql -U nexus -d nexus -v ON_ERROR_STOP=1 < docker/timescaledb/policies.sql
+```
+
+To stop the deletion, or before adding a policy with another interval (applying the file again does not change an
+existing policy):
+
+```bash
+docker compose exec -T timescaledb psql -U nexus -d nexus -c "SELECT remove_retention_policy('market_events', if_exists => TRUE)"
+```
+
+`SELECT * FROM timescaledb_information.jobs` lists the active policies. To restore a backup, follow the
+[TimescaleDB instructions](https://www.tigerdata.com/docs/deploy/self-hosted/backup-and-restore/logical-backup), and
+**run the command above in the restored database (`-d`) right after the restore, before any restart**. Otherwise the
+policy of a new volume, or one saved in the backup, deletes the restored old rows; one from a backup does so at the
+next restart, without the one-day delay.
+
 ## Development
 
 ```bash

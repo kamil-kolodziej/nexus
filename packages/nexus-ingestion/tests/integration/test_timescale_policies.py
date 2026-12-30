@@ -81,10 +81,10 @@ class TestTimescalePolicies:
         assert first_run_in == timedelta(days=1)
         settings = await conn.fetch(
             "SELECT hypertable::text, segmentby, orderby "
-            "FROM timescaledb_information.hypertable_columnstore_settings ORDER BY 1"
+            "FROM timescaledb_information.hypertable_columnstore_settings "
+            "WHERE segmentby IS NOT NULL ORDER BY 1"
         )
         assert [tuple(row) for row in settings] == [
-            ("health_alerts", None, None),  # listed by the view, not configured by the file
             ("market_events", "asset,event_type", '"time" DESC'),
             ("sentiment_scores", "asset", '"time" DESC'),
         ]
