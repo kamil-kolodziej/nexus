@@ -50,7 +50,7 @@ class GapDetector:
         self._check_interval = check_interval
         self._health_callback = health_callback
         self._last_event_times: dict[GapKey, datetime] = {}
-        self._open_gaps: dict[GapKey, datetime] = {}  # stream -> when the gap was detected
+        self._open_gaps: dict[GapKey, datetime] = {}  # stream -> last event before the gap
         # Per adapter: (second, reason) -> number of malformed events, for the seconds inside the
         # window, oldest first. Its size does not depend on the event rate.
         self._malformed_counts: dict[str, OrderedDict[tuple[datetime, str], int]] = {}
@@ -136,7 +136,7 @@ class GapDetector:
             age = (now - last_time).total_seconds()
             threshold = self._gap_threshold * self._THRESHOLD_FACTORS[key.event_type]
             if age > threshold and key not in self._open_gaps:
-                self._open_gaps[key] = now
+                self._open_gaps[key] = last_time
                 await self._emit_alert(
                     HealthAlert(
                         alert_type="DATA_GAP",
@@ -151,7 +151,7 @@ class GapDetector:
                     )
                 )
             elif age <= threshold and key in self._open_gaps:
-                open_seconds = (now - self._open_gaps.pop(key)).total_seconds()
+                gap_seconds = (now - self._open_gaps.pop(key)).total_seconds()
                 await self._emit_alert(
                     HealthAlert(
                         alert_type="DATA_GAP_RESOLVED",
@@ -161,7 +161,7 @@ class GapDetector:
                         timestamp=now,
                         message=(
                             f"{key.event_type.value} events resumed for {key.asset} "
-                            f"from {key.adapter_id} after {open_seconds:.0f}s"
+                            f"from {key.adapter_id} after {gap_seconds:.0f}s"
                         ),
                     )
                 )

@@ -130,9 +130,23 @@ class TestGapDetection:
         resolved = alerts[1]
         assert resolved.severity.value == "LOW"
         assert (resolved.adapter_id, resolved.asset) == ("binance:exchange", "BTC/USDT")
-        # Detected at the first check (10 s), resolved at 600 s.
+        # Last event before the gap at 0 s, detected at 10 s, resolved at 600 s.
         assert resolved.message == (
-            "TICK events resumed for BTC/USDT from binance:exchange after 590s"
+            "TICK events resumed for BTC/USDT from binance:exchange after 600s"
+        )
+
+    async def test_duration_of_a_never_delivered_stream_counts_from_the_watch(
+        self, detector: GapDetector, alerts: list, clock: FakeClock
+    ) -> None:
+        detector.expect("binance:exchange", "ETH/USDT", EventType.TICK)
+        clock.advance(30)
+        await detector._check_gaps()
+        clock.advance(10)
+        detector.record_event("binance:exchange", "ETH/USDT", EventType.TICK)
+        await detector._check_gaps()
+
+        assert alerts[1].message == (
+            "TICK events resumed for ETH/USDT from binance:exchange after 40s"
         )
 
     async def test_gap_reopens_after_resolution(
