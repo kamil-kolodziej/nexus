@@ -92,8 +92,13 @@ Ways to run it:
 
 FinBERT makes the image much larger (about 1.4 GB against 180 MB for VADER: transformers and the CPU build of torch;
 no GPU is used) and downloads the `ProsusAI/finbert` model (about 440 MB) on first start. Its weights are licensed
-CC BY-NC-SA 4.0 (non-commercial) according to their Hugging Face page. For a host run with FinBERT add
-`--extra finbert` to `uv sync`.
+CC BY-NC-SA 4.0 (non-commercial) according to their Hugging Face page. Compose keeps the download in the
+`huggingface-cache` volume, so a recreated container does not download the model again (without network access it
+loads from the volume after about 50 s of retries). `docker compose down -v` removes the volume too. For a host run
+with FinBERT add `--extra finbert` to `uv sync`.
+
+`NEXUS_PROCESSOR_TYPE=finbert` without `--build` reuses an existing VADER image: the service then logs
+`finbert_dependencies_missing` and exits, and Compose restarts it, with growing pauses, until the image is built again.
 
 Both services read the same `config.toml`, and environment variables override it. Set `NEXUS_LOG_ENV=development` for
 readable console logs instead of JSON. Stop everything with `docker compose down` (add `-v` to delete the data).
