@@ -223,6 +223,15 @@ docker compose exec -T timescaledb psql -U nexus -d nexus -c "SELECT remove_rete
 policy of a new volume, or one saved in the backup, deletes the restored old rows; one from a backup does so at the
 next restart, without the one-day delay.
 
+### Unused table in older databases
+
+`init.sql` no longer creates the `health_alerts` table, which no service ever wrote. A database created earlier keeps
+it until you drop it once (with `docker-compose.dev.yml`, add `-f docker-compose.dev.yml` after `compose`):
+
+```bash
+docker compose exec timescaledb psql -U nexus -d nexus -c 'DROP TABLE IF EXISTS health_alerts;'
+```
+
 ## Development
 
 ```bash
