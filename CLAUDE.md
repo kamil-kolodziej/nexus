@@ -29,7 +29,9 @@ nexus:news-events → nexus-sentiment (consumer group nexus-sentiment-group, dat
 ```
 
 All `nexus:*` names are Redis Streams, configurable in `config.example.toml`. Nothing in this repo consumes
-`nexus:market-events` or `nexus:sentiment-events`, and no service writes the `health_alerts` table.
+`nexus:market-events` or `nexus:sentiment-events`. Health alerts are published only to the two `nexus:*-health-events`
+streams (each capped, lengths configurable) and logged (alert type and adapter, not the message); they are not
+persisted in TimescaleDB, and there is no metrics endpoint.
 
 ## Commands
 
@@ -37,7 +39,7 @@ Python 3.12+ and [uv](https://docs.astral.sh/uv/). `uv.lock` is committed; CI an
 
 ```bash
 uv sync --all-packages --extra dev                     # .venv with all three packages, test tools and pre-commit
-uv sync --all-packages --extra dev --extra finbert     # optional: transformers + torch
+uv sync --all-packages --extra dev --extra finbert     # optional: transformers + torch (CPU build on Linux)
 uv run pre-commit install                              # once per clone
 uv run pre-commit run --all-files                      # ruff, ruff-format, mypy, bandit, detect-secrets
 
@@ -55,10 +57,10 @@ Tests run in a random order (`pytest-randomly`), locally and in CI (except `test
 
 CI (`.github/workflows/ci.yml`) installs with `uv sync --locked`: `uv lock --check` and pre-commit, unit tests with
 `--cov` (fails under 85 %), contract tests with `--snapshot-warn-unused`, integration and pipeline tests, the smoke
-test (its own job), `pip-audit` on the exported lock (all packages, extras and groups, including `[finbert]`), Trivy
-scan of both images. CodeQL has its own workflow. CI runs for `main` and pull requests to it, so run the smoke test
-locally before merging a change to a Dockerfile, a Compose file, configuration loading, `main.py`, `init.sql` or
-stream names.
+test (its own job), `pip-audit` on the exported lock (all packages, extras and groups, including `[finbert]`; torch's
+`+cpu` label is stripped first, and `--strict` fails on any skipped dependency), Trivy scan of both images. CodeQL has
+its own workflow. CI runs for `main` and pull requests to it, so run the smoke test locally before merging a change to a
+Dockerfile, a Compose file, configuration loading, `main.py`, `init.sql`, `policies.sql` or stream names.
 
 ```bash
 cp config.example.toml config.toml                     # read by both services; NEXUS_CONFIG_FILE overrides the path
@@ -119,11 +121,14 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   The count of a failed stream is cleared only by its next update, so a stream that failed on a rarely traded asset
   keeps the adapter unhealthy until data arrives.
 - **Feed parsing**: feedparser runs only in a child process (`adapters/feed_parser.py`, started as a script), because
-  its regular expressions can hold the GIL for minutes on a small hostile body. The child is killed after 10 s
+  its regular expressions can hold the GIL for minutes on a small hostile body. The child is killed after 60 s
   (`parse_timeout`, includes its start) and on cancellation; a timeout is a source failure like a failed fetch. Tests
   replace `news_adapter.parse_feed`; a patch of `feedparser` does not reach the child. The child
   returns at most 500 entries (`rss_feed_cut` is logged when a feed has more) with every field cut, because parsing can
-  multiply the size of a feed, and its address space is limited to 512 MB. The dedup store holds SHA-256 digests.
+  multiply the size of a feed, and its address space is limited to 512 MB. The dedup stores hold SHA-256 digests. A
+  link counts as published only once its article was handed to `event_callback`. Broken entries with a usable link are
+  kept in a second store of the same size (link digest → input digest), so each is counted once and normalized again
+  only when its texts change or its date becomes usable or unusable.
 - **Redis**: Streams only (`XADD` with approximate `MAXLEN`); no Pub/Sub, no key/value state. Ingestion's
   `RedisPublisher` buffers in a bounded deque on failure and when a `publish` call is cancelled. While a backlog
   exists, `publish` only appends to it; a background task drains it oldest first, in pipelines of at most 500
@@ -132,7 +137,8 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   accepted after it are not sent again, so it is written behind them). A `WRONGTYPE` reply is permanent: the event
   is dropped, logged (`redis_events_refused`) and one `REDIS_PUBLISH_REFUSED` alert is sent until Redis accepts an
   event again. Every other failure is retried. `IngestionService.start()` fails when one of its three stream keys
-  is not a stream.
+  is not a stream. So does `SentimentService.start()` for its output and health keys. While Redis refuses the market
+  events, `/health` says so instead of "disconnected".
   Overflow drops the oldest events; it is logged and counted (`dropped_total`), and one `REDIS_BUFFER_OVERFLOW`
   alert is sent after recovery. Delivery is at-least-once: a chunk whose reply was lost is sent again. Events still
   buffered after the last attempt are lost (`redis_buffer_discarded_on_stop`). `HealthPublisher` never buffers.
@@ -146,7 +152,9 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   `XACK` of its input message in one `MULTI/EXEC`. If inference fails or Redis does not apply the transaction, the
   message stays pending and the `XAUTOCLAIM` sweep (at start, then every `claim_sweep_interval` s; entries idle for
   `pending_claim_threshold` s) scores it again, up to `max_deliveries` deliveries; then it is ACKed with a
-  `DEAD_LETTER_CLAIMED` alert. The sweep claims one entry per call, because every claim counts as a delivery. Two
+  `DEAD_LETTER_CLAIMED` alert. Pending entries trimmed from the stream are reported by one `PENDING_NEWS_TRIMMED` alert
+  per sweep, except the message being scored; an unpublished count goes into the next alert, and `stop()` reports what
+  is left. The sweep claims one entry per call, because every claim counts as a delivery. Two
   failures are not retried, because the message is already ACKed: a command that fails while `EXEC` runs (see
   Pitfalls), and a reply to `EXEC` that is lost after Redis applied it. In the second case the scores are in the
   output stream, but their TimescaleDB rows are never queued. Malformed messages (envelope, payload, or a schema
@@ -157,6 +165,9 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
 - **TimescaleDB**: the writer is `nexus_common.persistence.batch_writer.BatchWriter`; each service passes table,
   columns and a `to_record` function through its `TimescaleWriter` subclass. It batches through a bounded
   `asyncio.Queue` into `copy_records_to_table`; a batch is retried 3 times, then dropped with a `PERSISTENCE_ERROR` alert.
+  `docker/timescaledb/policies.sql` compresses `market_events` after 7 days and `sentiment_scores` after 30, and deletes
+  `market_events` after 90 days; the intervals are defined only there. Keep its `add_retention_policy` call on one line:
+  the README drops that line with `grep` to apply compression only.
 - **Logging**: structlog only, `structlog.get_logger()` at module level or `.bind(adapter_id=...)` per object.
   Snake_case event name plus keyword args, no format strings: `logger.warning("redis_publish_failed", error=str(exc))`.
   Only `main.py` calls `configure_logging(env=config.log_env)`, right after loading config; stdlib loggers
@@ -181,14 +192,17 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   document's `xml:base`. The same holds for an exchange or adapter failure: log `error_type`, never the text or
   `exc_info`, because ccxt quotes the signed request URL. Handle such an error after leaving its `except` block: an
   exception raised inside it is chained to the first one, and its traceback quotes both. Mark deliberate dev
-  credentials `# pragma: allowlist secret` (detect-secrets, `.secrets.baseline`).
+  credentials `# pragma: allowlist secret` (detect-secrets, `.secrets.baseline`). An unknown key
+  in a news source is named in the error only when it looks like a setting name (`nexus_common.config.loggable_name`).
 - **Tests** per package: `tests/unit/` (mocked), `tests/contract/` (syrupy), `tests/integration/` (testcontainers
   starts its own containers; the compose stack is not needed). `tests/pipeline/` in the repository root runs both
   services together: RSS document → Redis → score → TimescaleDB. TimescaleDB tests take the `schema_dsn` fixture of
   the root `conftest.py` (image of `docker-compose.yml`, schema of `init.sql`). pytest settings live in the root
   `pyproject.toml` only: a `[tool.pytest.ini_options]` table in a package would hide the root `conftest.py`.
   Wiring tests (`unit/test_main.py`) replace `configure_logging`: the real one caches loggers, and
-  `structlog.testing.capture_logs()` then sees nothing in later tests. Ruff relaxes `S`, `B`, `ASYNC` in tests.
+  `structlog.testing.capture_logs()` then sees nothing in later tests. Test the health app with `httpx.AsyncClient` and
+  `ASGITransport`, not `fastapi.testclient` (Starlette deprecates its `httpx` transport). Ruff relaxes `S`, `B`, `ASYNC`
+  in tests.
 - **Pipeline and smoke tests**: `tests/pipeline` runs the services in one process and covers every change to the data
   path. `tests/smoke` runs the real images with `docker-compose.yml` and stays one scenario; details and edge cases
   belong in the other tests. A change to data passed between services extends `tests/pipeline`. A new service is added
@@ -197,9 +211,10 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
 ## Pitfalls
 
 - Integration tests skip only when `testcontainers` cannot be imported, not when Docker is unavailable.
-- `processor_type = "finbert"` without the `[finbert]` extra fails at startup with `ImportError`. The first FinBERT run
-  downloads `ProsusAI/finbert` from Hugging Face. Unit tests mock the pipeline; some skip depending on whether
-  `transformers` is installed.
+- `processor_type = "finbert"` without the `[finbert]` extra logs `finbert_dependencies_missing` and exits with code 1
+  (under Compose it is restarted until the image is built with `NEXUS_PROCESSOR_TYPE=finbert`). The first FinBERT run
+  downloads `ProsusAI/finbert` from Hugging Face; Compose keeps it in the `huggingface-cache` volume. Unit tests
+  mock the pipeline; some skip depending on whether `transformers` is installed.
 - `SentimentScore.confidence` differs by model: VADER's is `abs(compound)` (sentiment strength, near 0 for neutral
   text), FinBERT's is the class probability. Do not filter both with one threshold.
 - The sentiment consumer group is created at `$`: news published before the group first exists is never scored.
@@ -207,7 +222,14 @@ MCP: `.mcp.json` provides a Postgres server (restricted, read-only) and a Redis 
   counted as stale, not malformed, and logged at WARNING (rate-limited).
   Candles get an extra 60 s into the past, because their timestamp is the start of the interval.
   An order book without a timestamp (binance spot, straight after the REST snapshot) gets the receive time.
-- `init.sql` runs only on an empty TimescaleDB volume. Integration tests run `docker/timescaledb/init.sql`.
+- `init.sql` and `policies.sql` run only on an empty TimescaleDB volume; the README ("Data retention") describes
+  applying the policies to an existing one, which can delete data. `schema_dsn` runs only `init.sql`: the policy tests
+  apply `policies.sql` in a transaction that is rolled back, because committed jobs would delete the old rows other tests
+  insert.
+- Both Compose files run Redis with `--appendonly yes`. A `redis-data` volume written without it must be migrated
+  before the first `docker compose up` with that setting: Redis then loads only the append-only file, starts empty,
+  and overwrites `dump.rdb` with its next snapshot or on a normal stop. Going back to no append-only file and forward
+  again loses what was written in between. Steps: README, "Redis persistence".
 - The smoke test has its own `tests/smoke/config.toml`; a new required setting must be added there too.
 - Both services share the `NEXUS_` prefix and field names (`health_port`, `redis_url`, `batch_size`, `log_env`, ...);
   an exported variable affects both when run from one shell.
