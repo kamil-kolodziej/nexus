@@ -9,7 +9,8 @@ from __future__ import annotations
 import time
 
 import pytest
-from fastapi.testclient import TestClient
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 from nexus_common.monitoring.health_endpoint import HEALTH_MEDIA_TYPE, create_health_app
 
 
@@ -36,6 +37,10 @@ def _degraded_body():
     return body
 
 
+def _client(app: FastAPI) -> AsyncClient:
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+
+
 @pytest.fixture
 def app():
     app = create_health_app("nexus-ingestion")
@@ -44,20 +49,21 @@ def app():
 
 
 @pytest.fixture
-def client(app):
-    return TestClient(app)
+async def client(app):
+    async with _client(app) as client:
+        yield client
 
 
 class TestHealthEndpoint:
-    def test_health_returns_200_with_ok_status(self, client) -> None:
-        resp = client.get("/health")
+    async def test_health_returns_200_with_ok_status(self, client) -> None:
+        resp = await client.get("/health")
         assert resp.status_code == 200
         assert resp.headers["content-type"].startswith(HEALTH_MEDIA_TYPE)
         data = resp.json()
         assert data["status"] == "ok"
 
-    def test_health_rfc_shape(self, client) -> None:
-        resp = client.get("/health")
+    async def test_health_rfc_shape(self, client) -> None:
+        resp = await client.get("/health")
         data = resp.json()
         assert "status" in data
         assert "serviceId" in data
@@ -66,23 +72,23 @@ class TestHealthEndpoint:
         assert "adapter:connections" in data["checks"]
         assert "redis:publisher" in data["checks"]
 
-    def test_health_response_under_200ms(self, client) -> None:
+    async def test_health_response_under_200ms(self, client) -> None:
         start = time.monotonic()
-        resp = client.get("/health")
+        resp = await client.get("/health")
         elapsed_ms = (time.monotonic() - start) * 1000
         assert resp.status_code == 200
         assert elapsed_ms < 200
 
-    def test_health_returns_degraded_when_adapter_down(self) -> None:
+    async def test_health_returns_degraded_when_adapter_down(self) -> None:
         app = create_health_app("nexus-ingestion")
         app.state.health_provider = _degraded_body
-        client = TestClient(app)
-        resp = client.get("/health")
+        async with _client(app) as client:
+            resp = await client.get("/health")
         assert resp.status_code == 200
         data = resp.json()
         assert data["status"] == "degraded"
 
-    def test_health_returns_503_when_status_error(self) -> None:
+    async def test_health_returns_503_when_status_error(self) -> None:
         app = create_health_app("nexus-ingestion")
         app.state.health_provider = lambda: {
             "status": "error",
@@ -96,14 +102,14 @@ class TestHealthEndpoint:
                 }
             },
         }
-        client = TestClient(app)
-        resp = client.get("/health")
+        async with _client(app) as client:
+            resp = await client.get("/health")
         assert resp.status_code == 503
 
-    def test_health_default_body_when_no_provider(self) -> None:
+    async def test_health_default_body_when_no_provider(self) -> None:
         app = create_health_app("nexus-ingestion")
-        client = TestClient(app)
-        resp = client.get("/health")
+        async with _client(app) as client:
+            resp = await client.get("/health")
         data = resp.json()
         assert data["status"] == "ok"
         assert data["serviceId"] == "nexus-ingestion"
